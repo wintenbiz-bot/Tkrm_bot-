@@ -1,0 +1,178 @@
+import os
+import sys
+from unittest.mock import patch
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import unittest
+
+import tests  # noqa: F401 — тестовый BOT_TOKEN и временные файлы
+import main_multiuser as core
+import server
+from fastapi.testclient import TestClient
+
+
+class SessionApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Без context manager'а lifespan (polling) не запускается.
+        cls.client = TestClient(server.app)
+        cls.init_data = tests.make_init_data()
+        cls.session = core.get_or_create_session(tests.TEST_USER_ID)
+        cls.session.auth_token = "test-token-1234567890abcdef1234567890abcdef"
+        cls.session.auth_ok = True
+        cls.session.orders_manager = None
+        cls.session.ensure_services()
+
+    def setUp(self):
+        self.session.settings.clear()
+        self.session.settings.update(core.DEFAULT_SETTINGS)
+        self.session.orders_running = False
+        self.session.orders_last_result = None
+
+    def test_orders_endpoint_starts_sync(self):
+        called = []
+
+        def fake_start(telegram_id):
+            called.append(telegram_id)
+            self.session.orders_running = True
+            return True
+
+        with patch.object(core, "start_orders_sync_task", fake_start):
+            response = self.client.post("/api/session/orders", json={
+                "init_data": self.init_data,
+                "settings": {
+                    "order_discount_1": 20,
+                    "order_discount_2": 40,
+                    "order_discount_3": 60,
+                    "order_discount_4": 80,
+                },
+            })
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body["started"])
+        self.assertTrue(body["orders_running"])
+        self.assertEqual(called, [tests.TEST_USER_ID])
+        self.assertEqual(self.session.settings["order_discount_4"], 80.0)
+
+    def test_empty_discounts_do_not_start_sync(self):
+        called = []
+
+        def fake_start(telegram_id):
+            called.append(telegram_id)
+            return True
+
+        with patch.object(core, "start_orders_sync_task", fake_start):
+            response = self.client.post("/api/session/orders", json={
+                "init_data": self.init_data,
+                "settings": {
+                    "order_discount_1": None,
+                    "order_discount_2": "",
+                    "order_discount_3": "  ",
+                    "order_discount_4": None,
+                },
+            })
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body["no_orders"])
+        self.assertFalse(body["started"])
+        self.assertEqual(called, [])
+
+    def test_preview_returns_prices_without_creating_orders(self):
+        floor_calls = []
+        create_calls = []
+
+        # Патчим экземпляр, поэтому self в сигнатуре не нужен.
+        async def fake_floor(client, collection):
+            floor_calls.append(collection)
+            return 100 * core.NANO_TON
+
+        async def fake_create(
+            client, collection, max_price_nano,
+            discount_percent, quantity=5,
+        ):
+            create_calls.append(collection)
+            return True
+
+        with patch.object(
+            self.session.orders_manager, "get_collection_floor", fake_floor
+        ), patch.object(
+            self.session.orders_manager, "_send_create_order_request", fake_create
+        ):
+            response = self.client.post("/api/session/orders/preview", json={
+                "init_data": self.init_data,
+                "limit": 2,
+                "settings": {
+                    "order_discount_1": 30,
+                    "order_discount_2": 50,
+                    "order_discount_3": 70,
+                    "order_discount_4": 90,
+                },
+            })
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body["ok"])
+        self.assertFalse(body["no_orders"])
+        self.assertEqual(len(body["preview"]), 2)
+        self.assertEqual(floor_calls, [
+            item["collection"] for item in body["preview"]
+        ])
+
+        first = body["preview"][0]
+        self.assertAlmostEqual(first["floor_ton"], 100.0)
+        self.assertEqual(
+            [o["discount"] for o in first["orders"]],
+            [30.0, 50.0, 70.0, 90.0],
+        )
+        self.assertEqual(
+            [round(o["price_ton"], 2) for o in first["orders"]],
+            [70.0, 50.0, 30.0, 10.0],
+        )
+        self.assertEqual(create_calls, [])
+
+    def test_preview_with_empty_discounts(self):
+        async def fake_floor(client, collection):
+            self.fail("Не должен запрашивать флор при пустых скидках")
+
+        with patch.object(
+            self.session.orders_manager, "get_collection_floor", fake_floor
+        ):
+            response = self.client.post("/api/session/orders/preview", json={
+                "init_data": self.init_data,
+                "settings": {
+                    "order_discount_1": None,
+                    "order_discount_2": "",
+                    "order_discount_3": None,
+                    "order_discount_4": None,
+                },
+            })
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body["no_orders"])
+        self.assertEqual(body["preview"], [])
+
+    def test_preview_without_token(self):
+        token = self.session.auth_token
+        self.session.auth_token = ""
+        try:
+            response = self.client.post("/api/session/orders/preview", json={
+                "init_data": self.init_data,
+                "settings": {"order_discount_1": 30},
+            })
+        finally:
+            self.session.auth_token = token
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body["no_token"])
+        self.assertEqual(body["preview"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

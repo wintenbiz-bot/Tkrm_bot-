@@ -317,6 +317,31 @@
     .modal input:focus { border-color: var(--accent); }
     .modal-actions { display: flex; gap: 8px; }
     .modal-actions .btn { flex: 1; }
+    .modal.preview-modal { max-width: 440px; max-height: 78vh; overflow-y: auto; }
+    .orders-preview {
+      margin-top: 12px; border: 1px solid var(--border);
+      border-radius: 12px; overflow: hidden;
+    }
+    .orders-preview table { width: 100%; border-collapse: collapse; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+    .orders-preview th, .orders-preview td {
+      padding: 8px 9px; text-align: left; vertical-align: top;
+      border-bottom: 1px solid var(--border);
+    }
+    .orders-preview tr:last-child td { border-bottom: 0; }
+    .orders-preview th {
+      position: sticky; top: 0; color: var(--hint); font-weight: 700;
+      background: rgba(255,255,255,.04);
+    }
+    .orders-preview .coll {
+      display: block; max-width: 132px; overflow: hidden;
+      text-overflow: ellipsis; white-space: nowrap; font-weight: 700;
+    }
+    .orders-preview .price-line { white-space: nowrap; line-height: 1.7; }
+    .orders-preview .price-line span { color: var(--hint); margin-right: 5px; }
+    .orders-preview .price-line b { color: var(--accent); }
+    .orders-preview .empty { padding: 14px; font-size: 11px; color: var(--hint); line-height: 1.5; }
+    .orders-preview .muted { color: var(--hint); }
+    .preview-hint { margin: 9px 0 0 !important; font-size: 10px !important; }
     .foot { margin-top: 18px; text-align: center; font-size: 10px; color: var(--hint); }
 
     @media (max-width: 380px) {
@@ -516,9 +541,11 @@
 </div>
 
 <div class="overlay" id="ordersOverlay">
-  <div class="modal">
+  <div class="modal preview-modal">
     <h3>Поставить ордера?</h3>
-    <p>Бот проверит все коллекции из конфига и создаст только недостающие ордера. Скидки берутся из вкладки «Снайпер»: пустые поля пропускаются, ордера под них не ставятся.</p>
+    <p>Цены ниже — предпросмотр по текущим флорам и скидкам. Ордера ещё не созданы. Бот поставит только недостающие, пустые скидки пропустит.</p>
+    <div class="orders-preview" id="ordersPreview"><div class="empty">⏳ Считаю цены по флорам…</div></div>
+    <p class="preview-hint">Флор может измениться до запуска — финальные цены бот пересчитает.</p>
     <div class="modal-actions">
       <button class="btn ghost" id="cancelOrdersBtn" type="button">Отмена</button>
       <button class="btn primary" id="confirmOrdersBtn" type="button">Запустить</button>
@@ -547,6 +574,71 @@
     t.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[ch]));
+  }
+
+  function formatTon(value) {
+    return Number(value || 0).toFixed(2);
+  }
+
+  let previewSeq = 0;
+
+  function renderOrdersPreview(result) {
+    const box = $("ordersPreview");
+    if (!box) return;
+
+    if (result.no_token) {
+      box.innerHTML = '<div class="empty">🔑 Подключи MRKT-токен — покажу цены по флорам.</div>';
+      return;
+    }
+    if (result.no_orders || !result.preview || !result.preview.length) {
+      box.innerHTML = '<div class="empty">Все скидки пустые — ордера не ставятся. Заполни скидки во вкладке «Снайпер».</div>';
+      return;
+    }
+
+    const rows = result.preview.map((item) => {
+      const prices = (item.orders || []).length
+        ? item.orders.map((order) => (
+            '<div class="price-line"><span>' + escapeHtml(order.discount) +
+            '%</span><b>' + formatTon(order.price_ton) + '</b> TON</div>'
+          )).join("")
+        : '<span class="muted">нет цен</span>';
+
+      return '<tr>' +
+        '<td><span class="coll" title="' + escapeHtml(item.collection) + '">' + escapeHtml(item.collection) + '</span></td>' +
+        '<td>' + (item.floor_ton ? formatTon(item.floor_ton) + ' TON' : '<span class="muted">—</span>') + '</td>' +
+        '<td>' + prices + '</td>' +
+        '</tr>';
+    }).join("");
+
+    const hidden = Math.max(0, (result.total_collections || 0) - result.preview.length);
+    box.innerHTML = '<table><thead><tr>' +
+      '<th>Коллекция</th><th>Флор</th><th>Цены ордеров</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table>' +
+      (hidden ? '<div class="empty">Показаны первые ' + result.preview.length + ' из ' + result.total_collections + ' коллекций.</div>' : '');
+  }
+
+  async function loadOrdersPreview() {
+    const box = $("ordersPreview");
+    if (!box) return;
+    const seq = ++previewSeq;
+    box.innerHTML = '<div class="empty">⏳ Считаю цены по флорам…</div>';
+    try {
+      const result = await api("/api/session/orders/preview", {
+        settings: collectSettings(),
+        limit: 6,
+      });
+      if (seq !== previewSeq) return;
+      renderOrdersPreview(result);
+    } catch (e) {
+      if (seq !== previewSeq) return;
+      box.innerHTML = '<div class="empty">Не удалось получить цены: ' + escapeHtml(e.message) + '</div>';
+    }
   }
 
   function api(path, payload) {
@@ -689,6 +781,10 @@
       if (chip) chip.classList.toggle("checked", input.checked);
       refreshDashboard();
       try { localStorage.setItem("tkrm_settings", JSON.stringify(collectSettings())); } catch (e) {}
+      if (
+        $("ordersOverlay").classList.contains("show") &&
+        /^orderDiscount\d$/.test(input.id)
+      ) loadOrdersPreview();
     });
   });
 
@@ -875,6 +971,7 @@
   $("feedBtn").addEventListener("click", toggleFeed);
   $("ordersBtn").addEventListener("click", () => {
     $("ordersOverlay").classList.add("show");
+    loadOrdersPreview();
   });
   $("cancelOrdersBtn").addEventListener("click", () => {
     $("ordersOverlay").classList.remove("show");

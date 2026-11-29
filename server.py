@@ -35,6 +35,7 @@ from fastapi.staticfiles import StaticFiles
 
 import main_multiuser as core
 from monochrome_data import DEFAULT_MONOCHROME_FILE, load_monochrome_pairs
+from orders_manager import build_order_specs
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,10 @@ WEB_DIR = os.path.join(BASE_DIR, "web")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip() or core.BOT_TOKEN
 
 MAX_INIT_DATA_AGE = 24 * 60 * 60
+
+ORDERS_FILE_NAME = "orders_to_create.json"
+ORDERS_PREVIEW_DEFAULT = 6
+ORDERS_PREVIEW_MAX = 20
 
 
 # ============================================================
@@ -154,6 +159,7 @@ def normalize_auth_token(raw: str) -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await core.start_scheduled_tasks()
+    await core.set_bot_commands()
 
     polling_task = asyncio.create_task(
         core.dp.start_polling(core.bot),
@@ -406,6 +412,105 @@ async def api_session_settings(payload: dict = Body(...)):
         await core.stop_order_refresh_loop(telegram_id)
 
     return {"ok": True, **session_state(telegram_id)}
+
+
+@app.post("/api/session/orders/preview")
+async def api_session_orders_preview(payload: dict = Body(...)):
+    """
+    Предпросмотр цен будущих ордеров. Только читает флоры из MRKT —
+    НИКАКИХ запросов на создание/отмену ордеров.
+    """
+    telegram_id = validate_init_data(payload.get("init_data"))
+    session = core.get_or_create_session(telegram_id)
+    core.apply_settings_dict(session, payload.get("settings") or {})
+    state = session_state(telegram_id)
+
+    if not session.auth_token:
+        return {
+            "ok": True,
+            "no_token": True,
+            "preview": [],
+            "detail": "Сначала подключи токен",
+            **state,
+        }
+
+    if not core.has_order_discounts(session.settings):
+        return {
+            "ok": True,
+            "no_orders": True,
+            "preview": [],
+            "detail": "Все поля скидок пустые — ордера не ставятся",
+            **state,
+        }
+
+    try:
+        limit = int(payload.get("limit") or ORDERS_PREVIEW_DEFAULT)
+    except (TypeError, ValueError):
+        limit = ORDERS_PREVIEW_DEFAULT
+    limit = max(1, min(ORDERS_PREVIEW_MAX, limit))
+
+    orders_path = os.path.join(core.BASE_DIR, ORDERS_FILE_NAME)
+    try:
+        with open(orders_path, "r", encoding="utf-8") as f:
+            configured = json.load(f)
+        if not isinstance(configured, list):
+            raise ValueError("файл должен содержать список")
+    except Exception as e:
+        logger.exception("⚠️ Не удалось прочитать orders_to_create.json")
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "orders_file_error",
+                "detail": str(e)[:200],
+            },
+            status_code=500,
+        )
+
+    collections = []
+    for item in configured[:limit]:
+        collection = item.get("collection") if isinstance(item, dict) else item
+        collection = str(collection or "").strip()
+        if collection and collection not in collections:
+            collections.append(collection)
+        if len(collections) >= limit:
+            break
+
+    discounts = [
+        session.settings.get(key) for key in core.ORDER_DISCOUNT_KEYS
+    ]
+    session.ensure_services()
+
+    preview = []
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for collection in collections:
+            floor_nano = await session.orders_manager.get_collection_floor(
+                client, collection
+            )
+            specs = build_order_specs(floor_nano, discounts)
+            preview.append({
+                "collection": collection,
+                "floor_nano": floor_nano,
+                "floor_ton": round(floor_nano / core.NANO_TON, 4),
+                "orders": [
+                    {
+                        "discount": discount,
+                        "price_nano": price_nano,
+                        "price_ton": round(price_nano / core.NANO_TON, 4),
+                    }
+                    for price_nano, discount in specs
+                ],
+                "floor_error": not bool(floor_nano),
+            })
+
+    return {
+        "ok": True,
+        "no_token": False,
+        "no_orders": False,
+        "limit": limit,
+        "total_collections": len(configured),
+        "preview": preview,
+        **state,
+    }
 
 
 @app.post("/api/session/orders")

@@ -11,6 +11,7 @@ import random
 import time
 import traceback
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+from html import escape as html_escape
 from profit_tracker import ProfitTracker
 from sheets_sync import sync_trades_to_sheet
 from monochrome_data import (
@@ -37,6 +38,7 @@ from aiogram.types import (
     KeyboardButton,
     CallbackQuery,
     ChosenInlineResult,
+    BotCommand,
 )
 
 # Настройка логирования
@@ -1264,7 +1266,7 @@ _render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
 WEBAPP_URL = (
     os.getenv("WEBAPP_URL", "").strip()
     or _render_url
-    or "https://winten226-byte.github.io/mrkt-miniapp/"
+    or "https://tkrm-bot.onrender.com"
 ).rstrip("/") + "/"
 
 # Публичный адрес API (Render). Нужен, если Mini App лежит на GitHub Pages,
@@ -1362,6 +1364,74 @@ main_reply_keyboard = ReplyKeyboardMarkup(
     ],
     resize_keyboard=True,
 )
+
+
+# ============================================================
+# МЕНЮ КОМАНД TELEGRAM
+# ============================================================
+
+BOT_COMMANDS = [
+    BotCommand(command="start", description="🚀 Запуск и Mini App"),
+    BotCommand(command="help", description="ℹ️ Все команды"),
+    BotCommand(command="status", description="🩺 Статус аккаунта"),
+    BotCommand(command="orders_status", description="📋 Мои живые ордера"),
+    BotCommand(command="auth", description="🔑 Подключить токен MRKT"),
+    BotCommand(command="settings", description="⚙️ Настройки Mini App"),
+    BotCommand(command="feed", description="⏱ Feed на 30 минут"),
+    BotCommand(command="feed_off", description="⏹ Остановить feed"),
+    BotCommand(command="feed_status", description="📡 Статус feed"),
+    BotCommand(command="stats", description="👤 Профиль MRKT"),
+    BotCommand(command="profit", description="📈 Прибыль (P&L)"),
+    BotCommand(command="sheet", description="📊 Привязать Google Таблицу"),
+    BotCommand(command="sheet_status", description="🧾 Статус Таблицы"),
+    BotCommand(command="start_orders", description="🚀 Поставить ордера"),
+    BotCommand(command="cancel_orders", description="🗑 Снять все ордера"),
+    BotCommand(command="cleanup_orders", description="🧹 Очистить дубли ордеров"),
+    BotCommand(command="test_orders", description="🧪 Тест ордеров"),
+    BotCommand(command="test_sample", description="🔍 Тест выборки (50)"),
+    BotCommand(command="gift", description="🎁 История подарка"),
+    BotCommand(command="remove_token", description="🔐 Удалить токен"),
+]
+
+HELP_TEXT = (
+    "ℹ️ <b>Команды TKRM бота</b>\n\n"
+    "<b>Старт и доступ</b>\n"
+    "<code>/start</code> — запуск и Mini App\n"
+    "<code>/help</code> — этот список команд\n"
+    "<code>/auth ТОКЕН</code> — подключить MRKT вручную\n"
+    "<code>/remove_token</code> — удалить токен\n\n"
+    "<b>Статус</b>\n"
+    "<code>/status</code> — токен, feed, баланс, ордера\n"
+    "<code>/orders_status</code> — живые ордера и их цены\n"
+    "<code>/stats</code> — профиль MRKT\n"
+    "<code>/feed_status</code> — остаток окна feed\n"
+    "<code>/sheet_status</code> — статус Google Таблицы\n\n"
+    "<b>Feed и настройки</b>\n"
+    "<code>/feed</code> — включить на 30 минут\n"
+    "<code>/feed_off</code> — выключить feed\n"
+    "<code>/settings</code> — открыть Mini App\n"
+    "<code>/sheet URL</code> — привязать Apps Script\n\n"
+    "<b>Ордера</b>\n"
+    "<code>/start_orders</code> — поставить (с подтверждением)\n"
+    "<code>/cancel_orders</code> — снять все (с подтверждением)\n"
+    "<code>/cleanup_orders</code> — удалить дубли\n"
+    "<code>/test_orders</code>, <code>/test_sample</code> — тесты\n\n"
+    "<b>Прочее</b>\n"
+    "<code>/profit</code> — P&amp;L по месяцам\n"
+    "<code>/gift 384069</code> или <code>#384069</code> — история подарка\n\n"
+    "Кнопки «🚀 Запустить ордера» и «🗑 Снять все ордера» "
+    "делают то же самое, что команды."
+)
+
+
+async def set_bot_commands() -> None:
+    """Регистрирует меню команд. Вызывается из polling и FastAPI lifespan."""
+    try:
+        await bot.set_my_commands(BOT_COMMANDS)
+        logger.info(f"✅ Меню команд Telegram обновлено: {len(BOT_COMMANDS)}")
+    except Exception as e:
+        logger.warning(f"⚠️ Не удалось обновить меню команд Telegram: {e}")
+
 
 # ============================================================
 # ПАСХАЛКИ
@@ -1846,6 +1916,146 @@ async def cmd_start(message: Message):
     )
 
 
+@dp.message(F.text.in_(["/help", "/commands", "ℹ️ Помощь"]))
+async def cmd_help(message: Message):
+    await message.answer(
+        HELP_TEXT,
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_reply_keyboard,
+    )
+
+
+@dp.message(F.text.in_(["/status", "🩺 Статус"]))
+async def cmd_status(message: Message):
+    """Только читает состояние — ничего не включает и не отменяет."""
+    session = get_current_session()
+
+    discounts_active = sum(
+        1 for key in ORDER_DISCOUNT_KEYS
+        if session.settings.get(key) not in (None, "")
+    )
+
+    if session.feed_active():
+        left = session.feed_seconds_left()
+        feed_text = f"активен, осталось {left // 60} мин {left % 60} сек"
+    else:
+        feed_text = "выключен"
+
+    lines = [
+        "🩺 <b>Статус аккаунта</b>",
+        "",
+        f"🔑 Токен MRKT: "
+        f"<b>{'подключён' if session.auth_token else 'не подключён'}</b>",
+        f"🛡 Состояние токена: "
+        f"<b>{'ок' if session.auth_ok else 'просрочен'}</b>",
+        f"⏱ Feed: <b>{feed_text}</b>",
+        f"🚀 Ордера: <b>{'выполняются' if session.orders_running else 'свободны'}</b>",
+        f"🎯 Скидок активно: <b>{discounts_active} из 4</b>",
+        f"📊 Таблица P&amp;L: "
+        f"<b>{'привязана' if session.apps_script_url else 'не привязана'}</b>",
+    ]
+
+    if session.auth_token:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                balance_nano = await get_balance_nano(client)
+            lines.append(f"💳 Баланс: <b>{format_ton(balance_nano)} TON</b>")
+        except Exception as e:
+            logger.warning(f"⚠️ /status: не удалось получить баланс: {e}")
+            lines.append("💳 Баланс: <b>не удалось получить</b>")
+    else:
+        lines.append("💳 Баланс: <i>подключите токен</i>")
+
+    lines.append("")
+    lines.append("Подробнее: <code>/orders_status</code>, <code>/feed_status</code>")
+
+    await message.answer(
+        "\n".join(lines),
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_reply_keyboard,
+    )
+
+
+@dp.message(F.text.in_(["/orders_status", "📋 Мои ордера"]))
+async def cmd_orders_status(message: Message):
+    """Показывает живые ордера MRKT. Ничего не создаёт и не отменяет."""
+    session = get_current_session()
+
+    if not session.auth_token:
+        await message.answer("🔐 Сначала привяжи AUTH_TOKEN через /auth.")
+        return
+
+    if orders_blocked(session):
+        await message.answer("🚫 Функция ордеров недоступна")
+        return
+
+    mgr = session.orders_manager
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            all_orders, _cursor = await mgr.get_my_orders(client, count=100)
+    except Exception as e:
+        logger.warning(f"⚠️ /orders_status: не удалось получить ордера: {e}")
+        await message.answer("⚠️ Не удалось получить ордера из MRKT. Попробуй позже.")
+        return
+
+    live = [o for o in all_orders if mgr.is_order_live(o)]
+
+    lines = [
+        "📋 <b>Живые ордера MRKT</b>",
+        "",
+        f"Получено ордеров: <b>{len(all_orders)}</b>",
+        f"Из них живых: <b>{len(live)}</b>",
+        "",
+    ]
+
+    if not live:
+        lines.append("Живых ордеров нет.")
+    else:
+        for order in live[:12]:
+            coll = str(order.get("collectionName") or "—")
+            model = str(order.get("modelName") or "")
+            raw_price = (
+                order.get("priceMaxNanoTONs")
+                or order.get("priceMax")
+                or order.get("price")
+                or 0
+            )
+            try:
+                price_nano = int(raw_price)
+            except (TypeError, ValueError):
+                price_nano = 0
+
+            order_id = str(order.get("id") or order.get("orderId") or "—")
+            title = coll + (f" / {model}" if model else "")
+            lines.append(
+                f"• {html_escape(title)} — "
+                f"<b>{format_ton(price_nano)} TON</b> "
+                f"(id <code>{html_escape(order_id)}</code>)"
+            )
+
+        if len(live) > 12:
+            lines.append(f"… и ещё {len(live) - 12}.")
+
+    last = session.orders_last_result
+    if isinstance(last, dict):
+        lines.append("")
+        lines.append(
+            f"Последняя синхронизация: создано "
+            f"<b>{last.get('success', 0)}</b>, "
+            f"ошибок <b>{last.get('failed', 0)}</b>"
+        )
+
+    lines.append("")
+    lines.append("Снять все: <code>/cancel_orders</code> (с подтверждением)")
+
+    await message.answer(
+        "\n".join(lines),
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_reply_keyboard,
+    )
+
+
 @dp.message(F.text.startswith("/auth "))
 async def cmd_auth(message: Message):
     session = get_current_session()
@@ -2070,19 +2280,78 @@ async def cmd_cancel_all_orders(message: Message):
         return
     # --- /блокировка ордеров ---
 
-    msg = await message.answer(
+    if session.orders_running:
+        await message.answer("⚠️ Другая операция с ордерами уже выполняется!")
+        return
+
+    confirm_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Да, снять все",
+                    callback_data="confirm_cancel_orders",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отмена",
+                    callback_data="cancel_cancel_orders",
+                ),
+            ]
+        ]
+    )
+
+    await message.answer(
+        "🗑 <b>Снять все активные ордера?</b>\n\n"
+        "Будут отменены все живые ордера MRKT. "
+        "Просроченные и уже выполненные затронуты не будут.\n\n"
+        "Подтверди действие кнопкой ниже.",
+        reply_markup=confirm_kb,
+        parse_mode=ParseMode.HTML,
+    )
+
+
+@dp.callback_query(F.data == "cancel_cancel_orders")
+async def process_cancel_cancel_orders(callback: CallbackQuery):
+    await callback.message.edit_text("❌ Отмена ордеров отменена.")
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "confirm_cancel_orders")
+async def process_confirm_cancel_orders(callback: CallbackQuery):
+    session = get_current_session()
+
+    if not session.auth_token:
+        await callback.answer("Сначала подключи токен", show_alert=True)
+        return
+
+    # --- блокировка ордеров ---
+    if orders_blocked(session):
+        await callback.answer("🚫 Функция ордеров недоступна", show_alert=True)
+        return
+    # --- /блокировка ордеров ---
+
+    if session.orders_running:
+        await callback.answer("Уже выполняется!", show_alert=True)
+        return
+
+    await callback.answer()
+    msg = await callback.message.edit_text(
         "🔄 Запрос отмены всех активных ордеров..."
     )
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        count = await orders_mgr.cancel_all_orders(client)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            count = await orders_mgr.cancel_all_orders(client)
 
-    await asyncio.sleep(5)
-
-    await msg.edit_text(
-        f"✅ Успешно отменено ордеров: {count} шт.\n\n"
-        f"⏳ Подожди ~10 секунд перед повторным запуском ордеров."
-    )
+        await msg.edit_text(
+            f"✅ Успешно отменено ордеров: {count} шт.\n\n"
+            "⏳ Подожди ~10 секунд перед повторным запуском ордеров."
+        )
+    except Exception as e:
+        logger.exception(f"Ошибка отмены всех ордеров: {e}")
+        await msg.edit_text(
+            f"❌ Не удалось отменить ордера: "
+            f"{html_escape(str(e)[:500])}"
+        )
 
 # ============================================================
 # /STATS / PROFILE
@@ -5598,7 +5867,7 @@ async def cmd_cleanup_orders(message: Message):
         "Оставлю по одному самому старому живому ордеру на каждую цену "
         "в каждой коллекции из <code>orders_to_create.json</code>.\n"
         "Остальные живые дубли будут <b>отменены</b>.\n\n"
-        "Просроченные и уже отменённые орdera не трогаются.",
+        "Просроченные и уже отменённые ордера не трогаются.",
         reply_markup=keyboard,
         parse_mode=ParseMode.HTML,
     )
@@ -5944,6 +6213,7 @@ async def main():
     print("========================================")
 
     await start_scheduled_tasks()
+    await set_bot_commands()
 
     try:
         while True:
