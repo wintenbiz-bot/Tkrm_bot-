@@ -156,6 +156,8 @@ DEFAULT_SETTINGS = {
     "offer_multiplier": 0.98,
     "order_discount_1": 30.0,
     "order_discount_2": 50.0,
+    "order_discount_3": 70.0,
+    "order_discount_4": 90.0,
     # Фильтры событий
     "notifications_black_onyx": True,
     "skip_lucky_buy": True,
@@ -245,6 +247,7 @@ CURRENT_SESSION = ContextVar("current_session", default=None)
 USER_SESSIONS = {}
 USER_POLL_TASKS = {}
 USER_ORDER_REFRESH_TASKS = {}
+USER_ORDER_SYNC_TASKS = {}
 
 
 class UserSession:
@@ -278,6 +281,7 @@ class UserSession:
 
         # Отдельный флаг массовой установки ордеров.
         self.orders_running = False
+        self.orders_last_result = None
 
         # Ручные покупки из inline-кнопки «Купить».
         # token -> {sale_id, price_nano, ...}
@@ -1054,6 +1058,7 @@ def apply_settings_dict(session: UserSession, data: dict) -> None:
         "min_price", "max_price",
         "poll_interval", "auto_refresh_interval",
         "order_discount_1", "order_discount_2",
+        "order_discount_3", "order_discount_4",
     }
 
     for key, value in (data or {}).items():
@@ -1125,6 +1130,8 @@ async def order_refresh_loop(telegram_id: int):
                             floor_state_file=f"floor_state_{telegram_id}.json",
                             discount_1=SETTINGS.get("order_discount_1", 30.0),
                             discount_2=SETTINGS.get("order_discount_2", 50.0),
+                            discount_3=SETTINGS.get("order_discount_3", 70.0),
+                            discount_4=SETTINGS.get("order_discount_4", 90.0),
                         )
                         if result.get("changed", 0) > 0:
                             logger.info(
@@ -2503,6 +2510,19 @@ async def process_webapp_data(message: Message):
     if data.get("feed_disable"):
         await disable_feed_monitoring(telegram_id)
         await message.answer("⏹ Мониторинг feed остановлен.")
+        return
+
+    if data.get("start_orders"):
+        apply_settings_dict(get_current_session(), data.get("settings") or {})
+        if start_orders_sync_task(telegram_id):
+            await message.answer(
+                "🚀 <b>Установка ордеров запущена из Mini App.</b>\n\n"
+                "Будут использованы 4 скидки из настроек.\n"
+                "Отчёт придёт в логи сервера.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await message.answer("⚠️ Установка ордеров уже выполняется или недоступна.")
         return
 
     # --------------------------------------------------------
@@ -5173,6 +5193,8 @@ async def cmd_test_orders(message: Message):
                 test_limit=20,
                 discount_1=SETTINGS.get("order_discount_1", 30.0),
                 discount_2=SETTINGS.get("order_discount_2", 50.0),
+                discount_3=SETTINGS.get("order_discount_3", 70.0),
+                discount_4=SETTINGS.get("order_discount_4", 90.0),
             )
 
         await msg.edit_text(
@@ -5222,6 +5244,8 @@ async def cmd_test_sample(message: Message):
                 test_limit=50,
                 discount_1=SETTINGS.get("order_discount_1", 30.0),
                 discount_2=SETTINGS.get("order_discount_2", 50.0),
+                discount_3=SETTINGS.get("order_discount_3", 70.0),
+                discount_4=SETTINGS.get("order_discount_4", 90.0),
             )
 
         await msg.edit_text(
@@ -5399,6 +5423,8 @@ async def process_start_orders(callback: CallbackQuery):
                 dry_run=False,
                 discount_1=SETTINGS.get("order_discount_1", 30.0),
                 discount_2=SETTINGS.get("order_discount_2", 50.0),
+                discount_3=SETTINGS.get("order_discount_3", 70.0),
+                discount_4=SETTINGS.get("order_discount_4", 90.0),
             )
 
         await msg.edit_text(
@@ -5418,6 +5444,90 @@ async def process_start_orders(callback: CallbackQuery):
         )
     finally:
         session.orders_running = False
+
+
+async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> dict:
+    """
+    Массовая установка ордеров из Mini App.
+
+    Запускается фоновой задачей: HTTP-ответ Mini App возвращается сразу,
+    а работа с MRKT идёт в контексте конкретного пользователя.
+    """
+    telegram_id = int(telegram_id)
+    session = get_or_create_session(telegram_id)
+
+    if session.orders_running and not claimed:
+        return {"ok": False, "error": "already_running"}
+
+    if not session.auth_token:
+        session.orders_running = False
+        return {"ok": False, "error": "no_token"}
+
+    if orders_blocked(session):
+        session.orders_running = False
+        return {"ok": False, "error": "orders_blocked"}
+
+    token = set_current_session(session)
+    session.orders_running = True
+    session.orders_last_result = {"ok": False, "error": "running"}
+
+    try:
+        settings = session.settings
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            result = await orders_mgr.sync_orders_file(
+                client=client,
+                file_path="orders_to_create.json",
+                dry_run=False,
+                discount_1=settings.get("order_discount_1", 30.0),
+                discount_2=settings.get("order_discount_2", 50.0),
+                discount_3=settings.get("order_discount_3", 70.0),
+                discount_4=settings.get("order_discount_4", 90.0),
+            )
+        session.orders_last_result = {
+            "ok": True,
+            **result,
+        }
+        logger.info(
+            f"🚀 [user {telegram_id}] Mini App order sync: "
+            f"processed={result.get('processed')}, "
+            f"created={result.get('success')}, "
+            f"kept={result.get('existing_kept')}, "
+            f"failed={result.get('failed')}"
+        )
+        return session.orders_last_result
+    except Exception as e:
+        logger.exception(f"Ошибка Mini App order sync user={telegram_id}: {e}")
+        session.orders_last_result = {
+            "ok": False,
+            "error": str(e)[:300],
+        }
+        return session.orders_last_result
+    finally:
+        session.orders_running = False
+        reset_current_session(token)
+
+
+def start_orders_sync_task(telegram_id: int) -> bool:
+    """Ставит задачу установки ордеров в фон. True — задача запущена."""
+    session = get_or_create_session(int(telegram_id))
+    if session.orders_running:
+        return False
+
+    # Помечаем сразу, чтобы второй запрос не запустил вторую задачу
+    # до того, как корутина успеет стартовать.
+    session.orders_running = True
+    task = asyncio.create_task(run_orders_sync_for_user(telegram_id, claimed=True))
+    USER_ORDER_SYNC_TASKS[session.telegram_id] = task
+
+    def _done(done_task):
+        USER_ORDER_SYNC_TASKS.pop(session.telegram_id, None)
+        try:
+            done_task.result()
+        except Exception as e:
+            logger.exception(f"Фоновая задача ордеров упала: {e}")
+
+    task.add_done_callback(_done)
+    return True
 
 
 # ============================================================

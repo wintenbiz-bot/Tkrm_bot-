@@ -114,6 +114,8 @@ def session_state(telegram_id: int) -> dict:
         "auth_configured": bool(session.auth_token),
         "auth_ok": bool(session.auth_ok),
         "sheet_configured": bool(session.apps_script_url),
+        "orders_running": bool(session.orders_running),
+        "orders_last_result": session.orders_last_result,
         "feed_enabled": session.feed_active(),
         "feed_seconds_left": session.feed_seconds_left(),
         "feed_window_seconds": core.FEED_WINDOW_SECONDS,
@@ -171,6 +173,9 @@ async def lifespan(app: FastAPI):
 
         for telegram_id in list(core.USER_ORDER_REFRESH_TASKS):
             await core.stop_order_refresh_loop(telegram_id)
+
+        for task in list(core.USER_ORDER_SYNC_TASKS.values()):
+            task.cancel()
 
         try:
             await core.bot.session.close()
@@ -401,6 +406,29 @@ async def api_session_settings(payload: dict = Body(...)):
         await core.stop_order_refresh_loop(telegram_id)
 
     return {"ok": True, **session_state(telegram_id)}
+
+
+@app.post("/api/session/orders")
+async def api_session_orders(payload: dict = Body(...)):
+    """Запускает массовую установку 4 ордеров для текущего пользователя."""
+    telegram_id = validate_init_data(payload.get("init_data"))
+    session = core.get_or_create_session(telegram_id)
+
+    core.apply_settings_dict(session, payload.get("settings") or {})
+
+    if not session.auth_token:
+        return JSONResponse(
+            {"ok": False, "error": "no_token", "detail": "Сначала подключи токен"},
+            status_code=400,
+        )
+
+    if not core.start_orders_sync_task(telegram_id):
+        return JSONResponse(
+            {"ok": False, "error": "already_running", "detail": "Уже выполняется"},
+            status_code=409,
+        )
+
+    return {"ok": True, "started": True, **session_state(telegram_id)}
 
 
 @app.get("/favicon.ico", include_in_schema=False)

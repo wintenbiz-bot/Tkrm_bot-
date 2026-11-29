@@ -31,9 +31,22 @@ def apply_discount(price_nano: int, discount_percent: float) -> int:
     """Уменьшает цену на заданный процент и округляет вниз до 0.01 TON."""
     if price_nano <= 0:
         return 0
-    multiplier = Decimal(str(1.0 - (discount_percent / 100.0)))
+    multiplier = (Decimal("100") - Decimal(str(discount_percent))) / Decimal("100")
     discounted_nano = int((Decimal(price_nano) * multiplier).to_integral_value(rounding=ROUND_DOWN))
     return (discounted_nano // PRICE_STEP_NANO) * PRICE_STEP_NANO
+
+
+def build_order_specs(floor_nano: int, discounts: list[float]) -> list[tuple[int, float]]:
+    """Цены ордеров от флора. Одинаковые проценты не создают дубли."""
+    specs: list[tuple[int, float]] = []
+    seen_prices: set[int] = set()
+    for discount in discounts:
+        price = apply_discount(floor_nano, discount)
+        if price <= 0 or price in seen_prices:
+            continue
+        seen_prices.add(price)
+        specs.append((price, discount))
+    return specs
 
 
 class OrdersManager:
@@ -207,6 +220,53 @@ class OrdersManager:
 
         return False
 
+    async def create_orders_batch(
+        self,
+        client: httpx.AsyncClient,
+        collection: str,
+        quantity: int = 5,
+        discounts: list[float] | None = None,
+        discount_1: float = 30.0,
+        discount_2: float = 50.0,
+        discount_3: float = 70.0,
+        discount_4: float = 90.0,
+        *args,
+        **kwargs
+    ) -> tuple[bool, ...]:
+        if discounts is None:
+            discounts = [discount_1, discount_2, discount_3, discount_4]
+
+        collection_floor = await self.get_collection_floor(client, collection)
+
+        if collection_floor <= 0:
+            logger.warning(f"⏭️ ОРДЕРА ПРОПУЩЕНЫ: {collection} — флор не определен.")
+            return tuple(False for _ in discounts)
+
+        specs = build_order_specs(collection_floor, list(discounts))
+
+        logger.info(
+            f"📦 [COLLECTION FLOOR] {collection} | "
+            f"floor={collection_floor / NANO_TON:.2f} TON | "
+            + " | ".join(
+                f"order_{discount:.0f}%={price / NANO_TON:.2f} TON"
+                for price, discount in specs
+            )
+        )
+
+        results: list[bool] = []
+        for price, discount in specs:
+            ok = await self._send_create_order_request(
+                client=client,
+                collection=collection,
+                max_price_nano=price,
+                discount_percent=discount,
+                quantity=quantity,
+            )
+            results.append(ok)
+            await asyncio.sleep(2.0)
+
+        return tuple(results)
+
     async def create_orders_pair(
         self,
         client: httpx.AsyncClient,
@@ -217,41 +277,17 @@ class OrdersManager:
         *args,
         **kwargs
     ) -> tuple[bool, bool]:
-        collection_floor = await self.get_collection_floor(client, collection)
-
-        if collection_floor <= 0:
-            logger.warning(f"⏭️ ОРДЕРА ПРОПУЩЕНЫ: {collection} — флор не определен.")
-            return False, False
-
-        price_1 = apply_discount(collection_floor, discount_1)
-        price_2 = apply_discount(collection_floor, discount_2)
-
-        logger.info(
-            f"📦 [COLLECTION FLOOR] {collection} | "
-            f"floor={collection_floor / NANO_TON:.2f} TON | "
-            f"order_{discount_1:.0f}%={price_1 / NANO_TON:.2f} TON | "
-            f"order_{discount_2:.0f}%={price_2 / NANO_TON:.2f} TON"
-        )
-
-        ok_1 = await self._send_create_order_request(
+        """Совместимость со старыми вызовами: только два первых ордера."""
+        results = await self.create_orders_batch(
             client=client,
             collection=collection,
-            max_price_nano=price_1,
-            discount_percent=discount_1,
-            quantity=quantity
+            quantity=quantity,
+            discounts=[discount_1, discount_2],
         )
-
-        await asyncio.sleep(2.0)          ## было await asyncio.sleep(0.3)
-
-        ok_2 = await self._send_create_order_request(
-            client=client,
-            collection=collection,
-            max_price_nano=price_2,
-            discount_percent=discount_2,
-            quantity=quantity
+        return (
+            results[0] if len(results) > 0 else False,
+            results[1] if len(results) > 1 else False,
         )
-
-        return ok_1, ok_2
 
     # ========================================================
     # PROCESS ORDERS FILE
@@ -265,6 +301,8 @@ class OrdersManager:
         test_limit: int | None = None,
         discount_1: float = 30.0,
         discount_2: float = 50.0,
+        discount_3: float = 70.0,
+        discount_4: float = 90.0,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -297,10 +335,12 @@ class OrdersManager:
             orders = orders[:test_limit]
 
         result["total"] = len(orders)
+        discounts = [discount_1, discount_2, discount_3, discount_4]
         mode = "🧪 TEST MODE" if dry_run else "🚀 LIVE MODE"
         logger.info(
             f"{mode}: обработка {len(orders)} коллекций "
-            f"(каждая создаст 2 ордера: -{discount_1:.0f}% и -{discount_2:.0f}%)"
+            f"(ордеров на коллекцию: {len(discounts)}, "
+            f"скидки: {', '.join(f'-{d:.0f}%' for d in discounts)})"
         )
 
         for index, item in enumerate(orders, 1):
@@ -320,33 +360,25 @@ class OrdersManager:
                         result["skipped"] += 1
                         logger.warning(f"⏭️ TEST SKIP: {coll} — флор не определен")
                     else:
-                        p1 = apply_discount(collection_floor, discount_1)
-                        p2 = apply_discount(collection_floor, discount_2)
-                        result["success"] += 2
+                        specs = build_order_specs(collection_floor, discounts)
+                        result["success"] += len(specs)
                         logger.info(
                             f"🧪 TEST OK: {coll} | ALL MODELS/BACKDROPS | "
-                            f"Order 1 (-{discount_1:.0f}%): {p1 / NANO_TON:.2f} TON | "
-                            f"Order 2 (-{discount_2:.0f}%): {p2 / NANO_TON:.2f} TON"
+                            + " | ".join(
+                                f"Order {i} (-{d:.0f}%): {p / NANO_TON:.2f} TON"
+                                for i, (p, d) in enumerate(specs, 1)
+                            )
                         )
                 else:
-                    ok_1, ok_2 = await self.create_orders_pair(
+                    results = await self.create_orders_batch(
                         client=client,
                         collection=coll,
                         quantity=5,
-                        discount_1=discount_1,
-                        discount_2=discount_2,
+                        discounts=discounts,
                     )
                     result["processed"] += 1
-
-                    if ok_1:
-                        result["success"] += 1
-                    else:
-                        result["failed"] += 1
-
-                    if ok_2:
-                        result["success"] += 1
-                    else:
-                        result["failed"] += 1
+                    result["success"] += sum(1 for ok in results if ok)
+                    result["failed"] += sum(1 for ok in results if not ok)
 
                 await asyncio.sleep(2.0)
 
@@ -598,6 +630,8 @@ class OrdersManager:
         quantity: int = 5,
         discount_1: float = 30.0,
         discount_2: float = 50.0,
+        discount_3: float = 70.0,
+        discount_4: float = 90.0,
     ) -> dict:
         result = {
             "checked": 0,
@@ -673,17 +707,13 @@ class OrdersManager:
             await asyncio.sleep(2.0)
 
             try:
-                ok_1, ok_2 = await self.create_orders_pair(
+                results = await self.create_orders_batch(
                     client=client,
                     collection=coll,
                     quantity=quantity,
-                    discount_1=discount_1,
-                    discount_2=discount_2,
+                    discounts=[discount_1, discount_2, discount_3, discount_4],
                 )
-                if ok_1:
-                    result["orders_created"] += 1
-                if ok_2:
-                    result["orders_created"] += 1
+                result["orders_created"] += sum(1 for ok in results if ok)
             except Exception as e:
                 logger.error(f"⚠️ Ошибка создания ордеров {coll}: {e}")
                 result["errors"] += 1
@@ -717,6 +747,8 @@ class OrdersManager:
         price_tolerance_percent: float = 3.0,
         discount_1: float = 30.0,
         discount_2: float = 50.0,
+        discount_3: float = 70.0,
+        discount_4: float = 90.0,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -750,10 +782,12 @@ class OrdersManager:
             orders = orders[:test_limit]
 
         result["total"] = len(orders)
+        discounts = [discount_1, discount_2, discount_3, discount_4]
         mode = "🧪 TEST MODE" if dry_run else "🚀 LIVE MODE"
         logger.info(
             f"{mode} SYNC: обработка {len(orders)} коллекций "
-            f"(создаются только недостающие ордера -{discount_1:.0f}%/-{discount_2:.0f}%)"
+            f"(создаются только недостающие ордера: "
+            f"{', '.join(f'-{d:.0f}%' for d in discounts)})"
         )
 
         for index, item in enumerate(orders, 1):
@@ -772,8 +806,7 @@ class OrdersManager:
                     await asyncio.sleep(2.0)
                     continue
 
-                price_1 = apply_discount(floor, discount_1)
-                price_2 = apply_discount(floor, discount_2)
+                specs = build_order_specs(floor, discounts)
 
                 active_existing = await self.get_orders_by_collection(client, coll)
 
@@ -804,14 +837,20 @@ class OrdersManager:
                             return True
                     return False
 
-                need_1 = not _has_price(price_1)
-                need_2 = not _has_price(price_2)
+                needed = [
+                    (price, discount)
+                    for price, discount in specs
+                    if not _has_price(price)
+                ]
 
                 logger.info(
                     f"📦 [SYNC] {coll} | floor={floor / NANO_TON:.2f} TON | "
-                    f"need -{discount_1:.0f}% ({price_1 / NANO_TON:.2f})={need_1} | "
-                    f"need -{discount_2:.0f}% ({price_2 / NANO_TON:.2f})={need_2} | "
-                    f"existing_active={len(active_existing)}"
+                    + " | ".join(
+                        f"need -{discount:.0f}% ({price / NANO_TON:.2f})="
+                        f"{any(n[0] == price for n in needed)}"
+                        for price, discount in specs
+                    )
+                    + f" | existing_active={len(active_existing)}"
                 )
 
                 if active_existing:
@@ -822,49 +861,31 @@ class OrdersManager:
 
                 result["processed"] += 1
 
-                if not need_1 and not need_2:
-                    result["existing_kept"] += 2
-                    logger.info(f"✅ {coll}: оба ордера уже стоят, пропускаю.")
+                if not needed:
+                    result["existing_kept"] += len(specs)
+                    logger.info(
+                        f"✅ {coll}: все {len(specs)} ордеров уже стоят, пропускаю."
+                    )
                     await asyncio.sleep(2.0)
                     continue
 
                 if dry_run:
-                    if need_1:
-                        result["success"] += 1
-                    else:
-                        result["existing_kept"] += 1
-
-                    if need_2:
-                        result["success"] += 1
-                    else:
-                        result["existing_kept"] += 1
-
+                    result["success"] += len(needed)
+                    result["existing_kept"] += len(specs) - len(needed)
                     await asyncio.sleep(2.0)
                     continue
 
-                if need_1:
-                    ok_1 = await self._send_create_order_request(
-                        client=client,
-                        collection=coll,
-                        max_price_nano=price_1,
-                        discount_percent=discount_1,
-                        quantity=quantity,
-                    )
-                    if ok_1:
-                        result["success"] += 1
-                    else:
-                        result["failed"] += 1
-                    await asyncio.sleep(2.0)
+                result["existing_kept"] += len(specs) - len(needed)
 
-                if need_2:
-                    ok_2 = await self._send_create_order_request(
+                for price, discount in needed:
+                    ok = await self._send_create_order_request(
                         client=client,
                         collection=coll,
-                        max_price_nano=price_2,
-                        discount_percent=discount_2,
+                        max_price_nano=price,
+                        discount_percent=discount,
                         quantity=quantity,
                     )
-                    if ok_2:
+                    if ok:
                         result["success"] += 1
                     else:
                         result["failed"] += 1

@@ -119,6 +119,7 @@
       display: flex; align-items: center; justify-content: center; gap: 7px;
     }
     .btn:active { transform: scale(.96); }
+    .btn:disabled { opacity: .55; cursor: default; transform: none; }
     .btn.primary {
       background: linear-gradient(135deg, var(--accent), var(--accent-2));
       border-color: transparent; color: #fff;
@@ -350,30 +351,23 @@
     <div class="stat"><div class="stat-val off" id="statBuy">OFF</div><div class="stat-label">Покупка</div></div>
     <div class="stat"><div class="stat-val off" id="statOffer">OFF</div><div class="stat-label">Офферы</div></div>
     <div class="stat"><div class="stat-val" id="statPoll">1.0s</div><div class="stat-label">Опрос</div></div>
-    <div class="stat"><div class="stat-val" id="statDedup">ON</div><div class="stat-label">Дедуп</div></div>
   </section>
 
   <nav class="tabs" role="tablist" aria-label="Разделы">
     <button class="tab active" data-tab="main" role="tab"><span class="ic">🏠</span>Главная</button>
     <button class="tab" data-tab="buy" role="tab"><span class="ic">🚀</span>Снайпер</button>
-    <button class="tab" data-tab="filters" role="tab"><span class="ic">🎯</span>Фильтры</button>
     <button class="tab" data-tab="system" role="tab"><span class="ic">🧠</span>Система</button>
   </nav>
 
   <!-- ГЛАВНАЯ -->
   <section class="panel active" data-panel="main">
     <div class="group">
-      <div class="group-head"><span class="group-title">Быстрые действия</span><span class="group-hint">токен один раз</span></div>
+      <div class="group-head"><span class="group-title">Быстрые действия</span><span class="group-hint">4 ордера</span></div>
       <div class="card">
         <div class="row">
-          <div class="row-icon">🔑</div>
-          <div class="row-main"><div class="row-title">MRKT AUTH_TOKEN</div><div class="row-desc">Вставь токен из MRKT один раз — бот сохранит его на сервере и больше не спросит.</div></div>
-          <button class="btn ghost" id="authRowBtn" type="button">Вставить</button>
-        </div>
-        <div class="row">
-          <div class="row-icon">⏱</div>
-          <div class="row-main"><div class="row-title">Feed на 30 минут</div><div class="row-desc">Бот опрашивает MRKT только в этом окне, потом выключается сам.</div></div>
-          <button class="btn ghost" id="feedRowBtn" type="button">Включить</button>
+          <div class="row-icon">🚀</div>
+          <div class="row-main"><div class="row-title">Поставить ордера</div><div class="row-desc">По 4 цены на каждую коллекцию — только недостающие.</div></div>
+          <button class="btn primary" id="ordersBtn" type="button">Запустить</button>
         </div>
         <div class="row">
           <div class="row-icon">🎁</div>
@@ -437,34 +431,8 @@
         <div class="fields">
           <div class="field"><label for="orderDiscount1">Ордер №1</label><input id="orderDiscount1" type="number" step="1" min="0" max="99" value="30"></div>
           <div class="field"><label for="orderDiscount2">Ордер №2</label><input id="orderDiscount2" type="number" step="1" min="0" max="99" value="50"></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ФИЛЬТРЫ -->
-  <section class="panel" data-panel="filters">
-    <div class="group">
-      <div class="group-head"><span class="group-title">Игнорировать события</span><span class="group-hint">SKIP</span></div>
-      <div class="card">
-        <div class="chips">
-          <label class="chip"><input type="checkbox" id="skipLuckyBuy"><span class="box">✓</span>🍀 Lucky Buy</label>
-          <label class="chip"><input type="checkbox" id="skipPurchase"><span class="box">✓</span>🛒 Покупки</label>
-          <label class="chip"><input type="checkbox" id="skipWithdraw"><span class="box">✓</span>📤 Вывод</label>
-          <label class="chip"><input type="checkbox" id="skipRemoveSale"><span class="box">✓</span>❌ Снятие с продажи</label>
-          <label class="chip"><input type="checkbox" id="skipUnlisted"><span class="box">✓</span>🚫 Unlisted</label>
-          <label class="chip"><input type="checkbox" id="skipCancelSale"><span class="box">✓</span>🗑 Cancel Sale</label>
-          <label class="chip"><input type="checkbox" id="skipInactive"><span class="box">✓</span>⚠️ isOnSale=false</label>
-        </div>
-      </div>
-    </div>
-    <div class="group">
-      <div class="group-head"><span class="group-title">Защита от повторов</span><span class="group-hint">DEDUP</span></div>
-      <div class="card">
-        <div class="row">
-          <div class="row-icon">♻️</div>
-          <div class="row-main"><div class="row-title">Не обрабатывать один лот дважды</div><div class="row-desc">Стабильный ключ — gift.id</div></div>
-          <label class="switch"><input type="checkbox" id="dedup"><span class="slider"></span></label>
+          <div class="field"><label for="orderDiscount3">Ордер №3</label><input id="orderDiscount3" type="number" step="1" min="0" max="99" value="70"></div>
+          <div class="field"><label for="orderDiscount4">Ордер №4</label><input id="orderDiscount4" type="number" step="1" min="0" max="99" value="90"></div>
         </div>
       </div>
     </div>
@@ -483,11 +451,6 @@
           <div class="row-icon">🔄</div>
           <div class="row-main"><div class="row-title">Авто-обновление ордеров</div><div class="row-desc">Переставлять ордера при изменении флора</div></div>
           <label class="switch"><input type="checkbox" id="autoRefreshOrders"><span class="slider"></span></label>
-        </div>
-        <div class="row">
-          <div class="row-icon">📳</div>
-          <div class="row-main"><div class="row-title">Haptic feedback</div><div class="row-desc">Вибрация интерфейса Telegram</div></div>
-          <label class="switch"><input type="checkbox" id="haptic"><span class="slider"></span></label>
         </div>
       </div>
     </div>
@@ -526,6 +489,17 @@
   </div>
 </div>
 
+<div class="overlay" id="ordersOverlay">
+  <div class="modal">
+    <h3>Поставить ордера?</h3>
+    <p>Бот проверит все коллекции из конфига и создаст только недостающие ордера — по 4 цены на коллекцию. Скидки берутся из вкладки «Снайпер».</p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="cancelOrdersBtn" type="button">Отмена</button>
+      <button class="btn primary" id="confirmOrdersBtn" type="button">Запустить</button>
+    </div>
+  </div>
+</div>
+
 <script>
   const tg = window.Telegram ? window.Telegram.WebApp : null;
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
@@ -547,11 +521,6 @@
     t.classList.add("show");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
-  }
-
-  function haptic(type) {
-    if (!$("haptic").checked) return;
-    try { tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred(type); } catch (e) {}
   }
 
   function api(path, payload) {
@@ -586,7 +555,6 @@
   /* ---------------- TABS ---------------- */
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      haptic("light");
       const name = btn.dataset.tab;
       document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
       document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === name));
@@ -597,37 +565,34 @@
   /* ---------------- SETTINGS ---------------- */
   const DEFAULTS = {
     auto_buy: false, auto_offer: false, notifications: true,
-    notifications_black_onyx: true, dedup: true,
+    notifications_black_onyx: true,
     max_multiplier: 1.02, min_price: 0, max_price: 0,
-    offer_multiplier: 0.98, order_discount_1: 30, order_discount_2: 50,
-    skip_lucky_buy: true, skip_purchase: true, skip_withdraw: true,
-    skip_remove_sale: true, skip_unlisted: true, skip_cancel_sale: true,
-    skip_inactive: true, poll_interval: 1.0,
-    auto_refresh_orders: false, auto_refresh_interval: 300, haptic: true,
+    offer_multiplier: 0.98,
+    order_discount_1: 30, order_discount_2: 50,
+    order_discount_3: 70, order_discount_4: 90,
+    poll_interval: 1.0,
+    auto_refresh_orders: false, auto_refresh_interval: 300,
   };
 
   const BOOL_KEYS = [
-    "auto_buy", "auto_offer", "notifications", "notifications_black_onyx", "dedup",
-    "skip_lucky_buy", "skip_purchase", "skip_withdraw", "skip_remove_sale",
-    "skip_unlisted", "skip_cancel_sale", "skip_inactive",
-    "auto_refresh_orders", "haptic",
+    "auto_buy", "auto_offer", "notifications", "notifications_black_onyx",
+    "auto_refresh_orders",
   ];
 
   const ID_BY_KEY = {
     auto_buy: "autoBuy", auto_offer: "autoOffer", notifications: "notifications",
-    notifications_black_onyx: "notificationsBlackOnyx", dedup: "dedup",
+    notifications_black_onyx: "notificationsBlackOnyx",
     max_multiplier: "maxMultiplier", min_price: "minPrice", max_price: "maxPrice",
     offer_multiplier: "offerMultiplier", order_discount_1: "orderDiscount1",
-    order_discount_2: "orderDiscount2", skip_lucky_buy: "skipLuckyBuy",
-    skip_purchase: "skipPurchase", skip_withdraw: "skipWithdraw",
-    skip_remove_sale: "skipRemoveSale", skip_unlisted: "skipUnlisted",
-    skip_cancel_sale: "skipCancelSale", skip_inactive: "skipInactive",
+    order_discount_2: "orderDiscount2", order_discount_3: "orderDiscount3",
+    order_discount_4: "orderDiscount4",
     poll_interval: "pollInterval", auto_refresh_orders: "autoRefreshOrders",
-    auto_refresh_interval: "autoRefreshInterval", haptic: "haptic",
+    auto_refresh_interval: "autoRefreshInterval",
   };
 
   let currentState = {
     auth_configured: false, auth_ok: false,
+    orders_running: false, orders_last_result: null,
     feed_enabled: false, feed_seconds_left: 0,
     feed_window_seconds: 1800,
   };
@@ -668,8 +633,6 @@
     $("statBuy").className = "stat-val " + (buy ? "on" : "off");
     $("statOffer").className = "stat-val " + (offer ? "on" : "off");
     $("statPoll").textContent = (parseFloat($("pollInterval").value) || 1).toFixed(1) + "s";
-    $("statDedup").textContent = $("dedup").checked ? "ON" : "OFF";
-    $("statDedup").className = "stat-val " + ($("dedup").checked ? "on" : "off");
     const mp = parseFloat($("maxMultiplier").value);
     $("multiplierValue").textContent = (Number.isFinite(mp) ? mp : 1.02).toFixed(2) + "x";
   }
@@ -686,7 +649,6 @@
   document.querySelectorAll(".preset").forEach((btn) => {
     btn.addEventListener("click", () => {
       $("maxMultiplier").value = btn.dataset.multiplier;
-      haptic("light");
       refreshDashboard();
     });
   });
@@ -696,7 +658,6 @@
     const value = $("feedValue");
     const fill = $("feedFill");
     const btn = $("feedBtn");
-    const row = $("feedRowBtn");
 
     if (active) {
       value.textContent = "АКТИВЕН · " + Math.floor(secondsLeft / 60) + ":" + String(secondsLeft % 60).padStart(2, "0");
@@ -704,14 +665,12 @@
       fill.style.width = Math.min(100, (secondsLeft / 1800) * 100) + "%";
       btn.textContent = "⏹ Остановить feed";
       btn.className = "btn stop";
-      row.textContent = "Остановить";
     } else {
       value.textContent = "ВЫКЛЮЧЕН";
       value.className = "feed-value off";
       fill.style.width = "0%";
       btn.textContent = "▶️ Feed на 30 мин";
       btn.className = "btn primary";
-      row.textContent = "Включить";
     }
   }
 
@@ -725,6 +684,8 @@
       ? "Токен хранится на сервере. Feed не опрашивается, пока ты его не включишь."
       : "Вставь токен из MRKT один раз — дальше F12 не понадобится.";
     $("authBtn").textContent = ok ? "🔄 Заменить токен" : "🔑 Вставить токен";
+    $("ordersBtn").disabled = !!currentState.orders_running;
+    $("ordersBtn").textContent = currentState.orders_running ? "Идёт..." : "Запустить";
     setFeedState(!!currentState.feed_enabled, currentState.feed_seconds_left || 0);
     feedDeadline = currentState.feed_enabled
       ? Date.now() + (currentState.feed_seconds_left || 0) * 1000
@@ -769,7 +730,6 @@
     try {
       const payload = token ? { token } : {};
       const result = await api("/api/session/auth", payload);
-      haptic("success");
       applyState(result);
       toast("MRKT-токен подключён");
       $("tokenOverlay").classList.remove("show");
@@ -807,7 +767,6 @@
     try {
       const result = await api("/api/session/feed", { enabled: !active, seconds: 1800 });
       applyState(result);
-      haptic("medium");
       toast(active ? "Feed остановлен" : "Feed включён на 30 минут");
     } catch (e) {
       fallback(
@@ -819,6 +778,37 @@
     }
   }
 
+  async function startOrders() {
+    const btn = $("confirmOrdersBtn");
+    const settings = collectSettings();
+
+    btn.disabled = true;
+    btn.textContent = "⏳ Запускаю...";
+    try {
+      const result = await api("/api/session/orders", { settings });
+      if (result.orders_running) {
+        toast("Установка ордеров уже выполняется");
+      } else {
+        toast("Ордера ставятся — это займёт несколько минут");
+      }
+      $("ordersOverlay").classList.remove("show");
+      applyState(result);
+    } catch (e) {
+      if (!e.status) {
+        fallback(
+          { start_orders: true, settings },
+          "Запускаю ордера через бота…"
+        );
+        $("ordersOverlay").classList.remove("show");
+      } else {
+        toast("Не запустил: " + e.message);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Запустить";
+    }
+  }
+
   function openTokenModal() {
     $("tokenOverlay").classList.add("show");
     setTimeout(() => {
@@ -827,9 +817,14 @@
   }
 
   $("authBtn").addEventListener("click", openTokenModal);
-  $("authRowBtn").addEventListener("click", openTokenModal);
   $("feedBtn").addEventListener("click", toggleFeed);
-  $("feedRowBtn").addEventListener("click", toggleFeed);
+  $("ordersBtn").addEventListener("click", () => {
+    $("ordersOverlay").classList.add("show");
+  });
+  $("cancelOrdersBtn").addEventListener("click", () => {
+    $("ordersOverlay").classList.remove("show");
+  });
+  $("confirmOrdersBtn").addEventListener("click", startOrders);
   $("mrktBtn").addEventListener("click", () => {
     try { tg.openTelegramLink("https://t.me/mrkt/app"); }
     catch (e) { location.href = "https://t.me/mrkt/app"; }
@@ -843,7 +838,6 @@
   });
 
   async function saveSettings() {
-    haptic("medium");
     const settings = collectSettings();
     try {
       await api("/api/session/settings", { settings });
@@ -858,7 +852,6 @@
   $("saveBtn").addEventListener("click", saveSettings);
   $("resetBtn").addEventListener("click", () => {
     applySettings(DEFAULTS);
-    haptic("medium");
     toast("Настройки сброшены. Нажми «Сохранить».");
   });
 
