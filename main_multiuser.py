@@ -14,6 +14,9 @@ import time
 import traceback
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 from html import escape as html_escape
+
+from cryptography.fernet import Fernet, InvalidToken
+
 from profit_tracker import ProfitTracker
 from sheets_sync import sync_trades_to_sheet
 from monochrome_data import (
@@ -73,6 +76,18 @@ PNL_CACHE_FILE = (
     if _env_pnl
     else os.path.join(BASE_DIR, "pnl_cache.json")
 )
+
+# Необязательное шифрование users.json. Ключ задаётся только на стороне
+# сервера; без него поведение остаётся прежним (plaintext, как раньше).
+TOKEN_ENCRYPTION_KEY = os.getenv("TOKEN_ENCRYPTION_KEY", "").strip()
+TOKEN_CIPHER = None
+if TOKEN_ENCRYPTION_KEY:
+    try:
+        TOKEN_CIPHER = Fernet(TOKEN_ENCRYPTION_KEY.encode("utf-8"))
+    except Exception as e:
+        raise RuntimeError(
+            "TOKEN_ENCRYPTION_KEY должен быть корректным Fernet-ключом"
+        ) from e
 
 if not BOT_TOKEN:
     raise RuntimeError(
@@ -554,10 +569,48 @@ def reset_current_session(token):
     CURRENT_SESSION.reset(token)
 
 
+TOKEN_PREFIX = "enc:v1:"
+
+
+def encrypt_token(token: str) -> str:
+    """Шифрует токен, если задан ключ; иначе возвращает как есть."""
+    token = str(token or "")
+    if not token or not TOKEN_CIPHER:
+        return token
+    if token.startswith(TOKEN_PREFIX):
+        return token
+    return TOKEN_PREFIX + TOKEN_CIPHER.encrypt(
+        token.encode("utf-8")
+    ).decode("ascii")
+
+
+def decrypt_token(stored: str) -> str:
+    """Читает и новый зашифрованный, и старый plaintext-токен."""
+    stored = str(stored or "")
+    if not stored:
+        return ""
+    if not stored.startswith(TOKEN_PREFIX):
+        return stored  # обратная совместимость со старым users.json
+    if not TOKEN_CIPHER:
+        logger.error(
+            "В users.json есть зашифрованный токен, но TOKEN_ENCRYPTION_KEY не задан"
+        )
+        return ""
+    try:
+        return TOKEN_CIPHER.decrypt(
+            stored[len(TOKEN_PREFIX):].encode("ascii")
+        ).decode("utf-8")
+    except InvalidToken:
+        logger.error("Не удалось расшифровать токен из users.json")
+        return ""
+
+
 def load_users():
     """Загружает пользователей из локального users.json."""
     if not os.path.exists(USERS_FILE):
         return
+
+    migrated = False
 
     try:
         with open(
@@ -577,9 +630,16 @@ def load_users():
             for legacy_key in LEGACY_SETTINGS_KEYS:
                 settings.pop(legacy_key, None)
 
+            raw_token = str(user_data.get("auth_token") or "")
+            auth_token = decrypt_token(raw_token)
+            if TOKEN_CIPHER and raw_token and not raw_token.startswith(
+                TOKEN_PREFIX
+            ):
+                migrated = True
+
             session = UserSession(
                 telegram_id=int(user_id),
-                auth_token=str(user_data.get("auth_token") or ""),
+                auth_token=auth_token,
                 settings=settings,
             )
             session.apps_script_url = str(
@@ -601,6 +661,10 @@ def load_users():
             f"{len(USER_SESSIONS)}"
         )
 
+        if migrated:
+            save_users()
+            logger.info("🔐 users.json мигрирован на зашифрованные токены")
+
     except Exception as e:
         print(
             f"⚠️ Ошибка загрузки {USERS_FILE}: {e}"
@@ -613,7 +677,7 @@ def save_users():
 
     for user_id, session in USER_SESSIONS.items():
         data[str(user_id)] = {
-            "auth_token": session.auth_token,
+            "auth_token": encrypt_token(session.auth_token),
             "apps_script_url": session.apps_script_url,
             "settings": session.settings,
             "feed_enabled_until": session.feed_enabled_until,

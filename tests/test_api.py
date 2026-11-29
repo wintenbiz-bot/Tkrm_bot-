@@ -66,6 +66,24 @@ class SessionApiTest(unittest.TestCase):
             server.RUNTIME.polling_task = old_task
             core.COMMANDS_REGISTERED = old_commands
 
+    def test_rate_limit_blocks_excess_requests(self):
+        server.RATE_LIMITS.clear()
+        try:
+            max_calls = server.RATE_LIMIT_RULES["orders"][0]
+            for _ in range(max_calls):
+                self.assertIsNone(
+                    server.enforce_rate_limit(tests.TEST_USER_ID, "orders")
+                )
+
+            limited = server.enforce_rate_limit(
+                tests.TEST_USER_ID, "orders"
+            )
+            self.assertEqual(limited.status_code, 429)
+            self.assertIn("rate_limited", limited.body.decode("utf-8"))
+            self.assertGreater(int(limited.headers["retry-after"]), 0)
+        finally:
+            server.RATE_LIMITS.clear()
+
     def test_orders_endpoint_starts_sync(self):
         called = []
 

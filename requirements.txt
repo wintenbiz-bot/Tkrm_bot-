@@ -5,3 +5,4 @@ uvicorn==0.53.0
 httpx==0.28.1
 curl_cffi==0.16.3
 Pillow==13.0.0
+cryptography==44.0.1

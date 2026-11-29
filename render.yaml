@@ -20,6 +20,10 @@ services:
         sync: false
       - key: PUBLIC_URL
         sync: false
+      # Необязательно. Если задать Fernet-ключ, токены в users.json
+      # сохраняются зашифрованными. Без ключа — как раньше.
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
       - key: USERS_FILE
         value: /opt/render/project/src/data/users.json
       - key: PNL_CACHE_FILE

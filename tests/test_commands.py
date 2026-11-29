@@ -7,6 +7,8 @@ if ROOT not in sys.path:
 
 import unittest
 
+from cryptography.fernet import Fernet
+
 import tests  # noqa: F401 — настраивает окружение до импорта core
 import main_multiuser as core
 
@@ -87,6 +89,25 @@ class CommandsTest(unittest.TestCase):
             self.assertIsNone(core.take_cancel_confirmation(token, 111))
         finally:
             core.PENDING_CANCELS.clear()
+
+    def test_optional_token_encryption(self):
+        old_cipher = core.TOKEN_CIPHER
+        try:
+            core.TOKEN_CIPHER = None
+            self.assertEqual(core.encrypt_token("plain"), "plain")
+            self.assertEqual(core.decrypt_token("plain"), "plain")
+
+            key = Fernet.generate_key()
+            core.TOKEN_CIPHER = Fernet(key)
+            encrypted = core.encrypt_token("secret-token")
+            self.assertTrue(encrypted.startswith("enc:v1:"))
+            self.assertNotEqual(encrypted, "secret-token")
+            self.assertEqual(core.decrypt_token(encrypted), "secret-token")
+
+            core.TOKEN_CIPHER = None
+            self.assertEqual(core.decrypt_token(encrypted), "")
+        finally:
+            core.TOKEN_CIPHER = old_cipher
 
     def test_status_diagnostics_helpers(self):
         self.assertEqual(core.format_clock(0), "—")

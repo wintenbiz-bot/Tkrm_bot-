@@ -105,6 +105,42 @@ class RuntimeState:
 
 RUNTIME = RuntimeState()
 
+# Простая защита от случайного/злонамеренного спама в чувствительные эндпоинты.
+# Хранится только в памяти: после рестарта окно начинается заново.
+RATE_LIMITS = {}
+RATE_LIMIT_RULES = {
+    "auth": (10, 60),
+    "orders": (10, 60),
+}
+
+
+def enforce_rate_limit(telegram_id: int, bucket: str):
+    """Возвращает 429 JSONResponse, если лимит исчерпан, иначе None."""
+    max_calls, window = RATE_LIMIT_RULES[bucket]
+    key = (int(telegram_id), bucket)
+    now = time.time()
+
+    calls = [
+        ts for ts in RATE_LIMITS.get(key, [])
+        if now - ts < window
+    ]
+    if len(calls) >= max_calls:
+        retry_after = max(1, int(window - (now - calls[0])))
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "rate_limited",
+                "detail": f"Слишком много запросов. Повтори через {retry_after} сек.",
+                "retry_after": retry_after,
+            },
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    calls.append(now)
+    RATE_LIMITS[key] = calls
+    return None
+
 
 def runtime_snapshot() -> dict:
     task = RUNTIME.polling_task
@@ -411,6 +447,10 @@ async def api_session_auth(payload: dict = Body(...)):
     init_data = payload.get("init_data")
     telegram_id = validate_init_data(init_data)
 
+    limited = enforce_rate_limit(telegram_id, "auth")
+    if limited:
+        return limited
+
     token = normalize_auth_token(payload.get("token"))
 
     if not token:
@@ -698,6 +738,11 @@ async def api_session_orders_preview(payload: dict = Body(...)):
 async def api_session_orders(payload: dict = Body(...)):
     """Запускает массовую установку 4 ордеров для текущего пользователя."""
     telegram_id = validate_init_data(payload.get("init_data"))
+
+    limited = enforce_rate_limit(telegram_id, "orders")
+    if limited:
+        return limited
+
     session = core.get_or_create_session(telegram_id)
 
     core.apply_settings_dict(session, payload.get("settings") or {})

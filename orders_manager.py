@@ -9,10 +9,12 @@ from decimal import Decimal, ROUND_DOWN
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 # ============================================================
 # ENDPOINTS & CONSTANTS
 # ============================================================
-print("🔥🔥🔥 ORDERS_MANAGER ЗАГРУЖЕН ИЗ:", __file__)
+logger.debug("Orders manager loaded from %s", __file__)
 CREATE_ORDER_URL = "https://api.tgmrkt.io/api/v1/orders/create"
 CANCEL_ORDER_URL = "https://api.tgmrkt.io/api/v1/orders/cancel"
 MY_ORDERS_URL = "https://api.tgmrkt.io/api/v1/orders/get-my-orders"
@@ -24,8 +26,6 @@ MIN_MARKET_PRICE_NANO = 500_000_000  # 0.5 TON
 
 FLOOR_TOLERANCE_PERCENT = 1.5
 FLOOR_TOLERANCE_NANO = 100_000_000  # 0.1 TON
-
-logger = logging.getLogger(__name__)
 
 
 def normalize_discount(value) -> float | None:
