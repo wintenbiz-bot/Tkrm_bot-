@@ -336,9 +336,19 @@
       display: block; max-width: 132px; overflow: hidden;
       text-overflow: ellipsis; white-space: nowrap; font-weight: 700;
     }
-    .orders-preview .price-line { white-space: nowrap; line-height: 1.7; }
+    .orders-preview .price-line { line-height: 1.8; }
     .orders-preview .price-line span { color: var(--hint); margin-right: 5px; }
     .orders-preview .price-line b { color: var(--accent); }
+    .orders-preview .badge {
+      display: inline-block; margin-left: 5px; padding: 1px 5px;
+      border-radius: 6px; font-size: 9px; font-style: normal; white-space: nowrap;
+    }
+    .orders-preview .badge.exists { color: #7ad9a6; background: rgba(76,209,142,.12); }
+    .orders-preview .badge.create { color: var(--accent); background: rgba(91,140,255,.14); }
+    .orders-preview .preview-summary {
+      display: block; margin-top: 4px; font-size: 9px;
+      font-weight: 500; color: var(--hint);
+    }
     .orders-preview .empty { padding: 14px; font-size: 11px; color: var(--hint); line-height: 1.5; }
     .orders-preview .muted { color: var(--hint); }
     .preview-hint { margin: 9px 0 0 !important; font-size: 10px !important; }
@@ -543,7 +553,7 @@
 <div class="overlay" id="ordersOverlay">
   <div class="modal preview-modal">
     <h3>Поставить ордера?</h3>
-    <p>Цены ниже — предпросмотр по текущим флорам и скидкам. Ордера ещё не созданы. Бот поставит только недостающие, пустые скидки пропустит.</p>
+    <p>Цены и статусы ниже — предпросмотр по текущим флорам, скидкам и живым ордерам. Ордера ещё не созданы. Бот поставит только недостающие, пустые скидки пропустит.</p>
     <div class="orders-preview" id="ordersPreview"><div class="empty">⏳ Считаю цены по флорам…</div></div>
     <p class="preview-hint">Флор может измениться до запуска — финальные цены бот пересчитает.</p>
     <div class="modal-actions">
@@ -603,14 +613,23 @@
 
     const rows = result.preview.map((item) => {
       const prices = (item.orders || []).length
-        ? item.orders.map((order) => (
-            '<div class="price-line"><span>' + escapeHtml(order.discount) +
-            '%</span><b>' + formatTon(order.price_ton) + '</b> TON</div>'
-          )).join("")
-        : '<span class="muted">нет цен</span>';
+        ? item.orders.map((order) => {
+            const statusClass = order.status === "exists" ? "exists" : "create";
+            const statusText = escapeHtml(order.status_label || "");
+            return '<div class="price-line"><span>' + escapeHtml(order.discount) +
+              '%</span><b>' + formatTon(order.price_ton) + '</b> TON' +
+              (statusText ? '<em class="badge ' + statusClass + '">' + statusText + '</em>' : '') +
+              '</div>';
+          }).join("")
+        : '<span class="muted">' +
+          (item.floor_error ? 'нет флора' : 'нет цен') + '</span>';
+
+      const summary = '<span class="preview-summary">живых ' +
+        Number(item.live_orders || 0) + ' · создано ' +
+        Number(item.to_create || 0) + '</span>';
 
       return '<tr>' +
-        '<td><span class="coll" title="' + escapeHtml(item.collection) + '">' + escapeHtml(item.collection) + '</span></td>' +
+        '<td><span class="coll" title="' + escapeHtml(item.collection) + '">' + escapeHtml(item.collection) + '</span>' + summary + '</td>' +
         '<td>' + (item.floor_ton ? formatTon(item.floor_ton) + ' TON' : '<span class="muted">—</span>') + '</td>' +
         '<td>' + prices + '</td>' +
         '</tr>';

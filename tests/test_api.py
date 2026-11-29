@@ -125,6 +125,9 @@ class SessionApiTest(unittest.TestCase):
             floor_calls.append(collection)
             return 100 * core.NANO_TON
 
+        async def fake_existing(client, collection):
+            return []
+
         async def fake_create(
             client, collection, max_price_nano,
             discount_percent, quantity=5,
@@ -134,6 +137,8 @@ class SessionApiTest(unittest.TestCase):
 
         with patch.object(
             self.session.orders_manager, "get_collection_floor", fake_floor
+        ), patch.object(
+            self.session.orders_manager, "get_orders_by_collection", fake_existing
         ), patch.object(
             self.session.orders_manager, "_send_create_order_request", fake_create
         ):
@@ -167,7 +172,58 @@ class SessionApiTest(unittest.TestCase):
             [round(o["price_ton"], 2) for o in first["orders"]],
             [70.0, 50.0, 30.0, 10.0],
         )
+        self.assertEqual(
+            [o["status"] for o in first["orders"]],
+            ["create", "create", "create", "create"],
+        )
+        self.assertEqual(first["to_create"], 4)
+        self.assertEqual(first["already_placed"], 0)
         self.assertEqual(create_calls, [])
+
+    def test_preview_marks_existing_orders(self):
+        async def fake_floor(client, collection):
+            return 100 * core.NANO_TON
+
+        async def fake_existing(client, collection):
+            # -70% от 100 TON = 30 TON — этот ордер уже стоит.
+            return [{
+                "id": "live-70",
+                "collectionName": collection,
+                "priceMaxNanoTONs": 30 * core.NANO_TON,
+                "completedQuantity": 0,
+                "totalQuantity": 5,
+                "endAt": "2099-01-01T00:00:00Z",
+            }]
+
+        with patch.object(
+            self.session.orders_manager, "get_collection_floor", fake_floor
+        ), patch.object(
+            self.session.orders_manager, "get_orders_by_collection", fake_existing
+        ):
+            response = self.client.post("/api/session/orders/preview", json={
+                "init_data": self.init_data,
+                "limit": 1,
+                "settings": {
+                    "order_discount_1": 30,
+                    "order_discount_2": 50,
+                    "order_discount_3": 70,
+                    "order_discount_4": 90,
+                },
+            })
+
+        body = response.json()
+        self.assertEqual(response.status_code, 200)
+        first = body["preview"][0]
+        self.assertEqual(
+            [o["status"] for o in first["orders"]],
+            ["create", "create", "exists", "create"],
+        )
+        self.assertEqual(first["live_orders"], 1)
+        self.assertEqual(first["already_placed"], 1)
+        self.assertEqual(first["to_create"], 3)
+        self.assertEqual(
+            first["orders"][2]["status_label"], "уже стоит"
+        )
 
     def test_preview_with_empty_discounts(self):
         async def fake_floor(client, collection):

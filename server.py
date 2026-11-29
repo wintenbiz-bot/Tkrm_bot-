@@ -50,6 +50,8 @@ MAX_INIT_DATA_AGE = 24 * 60 * 60
 ORDERS_FILE_NAME = "orders_to_create.json"
 ORDERS_PREVIEW_DEFAULT = 6
 ORDERS_PREVIEW_MAX = 20
+# Совпадает с tolerancem в orders_manager.sync_orders_file().
+ORDERS_PRICE_TOLERANCE_PERCENT = 3.0
 
 STARTED_AT = time.time()
 
@@ -540,11 +542,39 @@ async def api_session_settings(payload: dict = Body(...)):
     return {"ok": True, **session_state(telegram_id)}
 
 
+def order_price_nano(order: dict) -> int:
+    """Достаёт цену из ордера MRKT, не важно, как назвали поле."""
+    raw = (
+        (order or {}).get("priceMaxNanoTONs")
+        or (order or {}).get("priceMax")
+        or (order or {}).get("maxPrice")
+        or (order or {}).get("price")
+        or 0
+    )
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 0
+
+
+def price_is_covered(target_nano: int, existing_prices: set[int]) -> bool:
+    """Есть ли уже живой ордер на эту цену (с той же толерантностью, что и sync)."""
+    if target_nano <= 0:
+        return False
+    tolerance = int(
+        target_nano * (ORDERS_PRICE_TOLERANCE_PERCENT / 100.0)
+    )
+    return any(
+        abs(price - target_nano) <= tolerance
+        for price in existing_prices
+    )
+
+
 @app.post("/api/session/orders/preview")
 async def api_session_orders_preview(payload: dict = Body(...)):
     """
-    Предпросмотр цен будущих ордеров. Только читает флоры из MRKT —
-    НИКАКИХ запросов на создание/отмену ордеров.
+    Предпросмотр ордеров: флор, цены и какие из них уже стоят.
+    Только читает MRKT — НИКАКИХ запросов на создание/отмену ордеров.
     """
     telegram_id = validate_init_data(payload.get("init_data"))
     session = core.get_or_create_session(telegram_id)
@@ -613,18 +643,43 @@ async def api_session_orders_preview(payload: dict = Body(...)):
                 client, collection
             )
             specs = build_order_specs(floor_nano, discounts)
+
+            # Только чтение: какие живые ордера уже стоят по этой коллекции.
+            existing_orders = []
+            if specs:
+                existing_orders = await session.orders_manager.get_orders_by_collection(
+                    client, collection
+                )
+
+            existing_prices = {
+                price
+                for price in (order_price_nano(o) for o in existing_orders)
+                if price > 0
+            }
+
+            orders = []
+            for price_nano, discount in specs:
+                already_exists = price_is_covered(price_nano, existing_prices)
+                orders.append({
+                    "discount": discount,
+                    "price_nano": price_nano,
+                    "price_ton": round(price_nano / core.NANO_TON, 4),
+                    "status": "exists" if already_exists else "create",
+                    "status_label": "уже стоит" if already_exists else "будет создано",
+                })
+
             preview.append({
                 "collection": collection,
                 "floor_nano": floor_nano,
                 "floor_ton": round(floor_nano / core.NANO_TON, 4),
-                "orders": [
-                    {
-                        "discount": discount,
-                        "price_nano": price_nano,
-                        "price_ton": round(price_nano / core.NANO_TON, 4),
-                    }
-                    for price_nano, discount in specs
-                ],
+                "orders": orders,
+                "live_orders": len(existing_orders),
+                "already_placed": sum(
+                    1 for o in orders if o["status"] == "exists"
+                ),
+                "to_create": sum(
+                    1 for o in orders if o["status"] == "create"
+                ),
                 "floor_error": not bool(floor_nano),
             })
 
