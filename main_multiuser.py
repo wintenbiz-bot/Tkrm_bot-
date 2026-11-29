@@ -2052,8 +2052,15 @@ async def cmd_orders_status(message: Message):
     last = session.orders_last_result
     if isinstance(last, dict):
         lines.append("")
+        when = ""
+        if last.get("finished_ts"):
+            when = (
+                " в " + time.strftime(
+                    "%H:%M", time.localtime(float(last["finished_ts"]))
+                )
+            )
         lines.append(
-            f"Последняя синхронизация: создано "
+            f"Последняя синхронизация{when}: создано "
             f"<b>{last.get('success', 0)}</b>, "
             f"ошибок <b>{last.get('failed', 0)}</b>"
         )
@@ -5795,6 +5802,7 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
             )
         session.orders_last_result = {
             "ok": True,
+            "finished_ts": time.time(),
             **result,
         }
         logger.info(
@@ -5809,6 +5817,7 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
         logger.exception(f"Ошибка Mini App order sync user={telegram_id}: {e}")
         session.orders_last_result = {
             "ok": False,
+            "finished_ts": time.time(),
             "error": str(e)[:300],
         }
         return session.orders_last_result

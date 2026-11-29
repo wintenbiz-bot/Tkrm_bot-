@@ -281,6 +281,48 @@
     }
     .savebar .btn { flex: 1; padding: 14px; font-size: 13px; }
     .savebar .btn.ghost { flex: 0 0 42%; }
+    .savebar-actions { display: flex; gap: 9px; }
+    .save-status {
+      text-align: center; min-height: 14px;
+      font-size: 10px; color: var(--hint);
+    }
+    .save-status.dirty { color: #ffcf6b; }
+    .save-status.error { color: #ff9e9e; }
+    [hidden] { display: none !important; }
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* ---------- ORDER RUN REPORT ---------- */
+    .order-report { margin-top: 10px; padding: 13px 14px; }
+    .report-head {
+      display: flex; justify-content: space-between; gap: 8px;
+      font-size: 11px; font-weight: 800; margin-bottom: 10px;
+    }
+    .report-time { font-size: 9px; font-weight: 500; color: var(--hint); }
+    .report-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .report-grid > div {
+      text-align: center; padding: 8px 2px;
+      border-radius: 9px; background: rgba(255,255,255,.035);
+    }
+    .report-grid b { display: block; font-size: 14px; }
+    .report-grid span { font-size: 9px; color: var(--hint); }
+    .report-detail { margin-top: 8px; font-size: 10px; color: var(--hint); line-height: 1.45; }
+    .report-detail.error { color: #ff9e9e; }
+
+    /* ---------- SKELETON ---------- */
+    .skeleton { padding: 4px 0; }
+    .skeleton i {
+      display: block; height: 11px; margin: 8px 10px;
+      border-radius: 6px;
+      background: linear-gradient(90deg, rgba(255,255,255,.04), rgba(255,255,255,.10), rgba(255,255,255,.04));
+      background-size: 200% 100%;
+      animation: shimmer 1.2s linear infinite;
+    }
+    .skeleton i:nth-child(2) { width: 72%; }
+    .skeleton i:nth-child(3) { width: 48%; }
+    @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
     /* ---------- TOAST / MODAL ---------- */
     .toast {
@@ -437,6 +479,22 @@
       </div>
     </div>
 
+    <div class="group" id="ordersReportGroup" hidden>
+      <div class="group-head">
+        <span class="group-title">Последний запуск ордеров</span>
+        <span class="group-hint" id="ordersReportTime"></span>
+      </div>
+      <div class="card order-report">
+        <div class="report-grid">
+          <div><b id="reportCreated">0</b><span>создано</span></div>
+          <div><b id="reportExisting">0</b><span>уже было</span></div>
+          <div><b id="reportSkipped">0</b><span>пропущено</span></div>
+          <div><b id="reportFailed">0</b><span>ошибок</span></div>
+        </div>
+        <div class="report-detail" id="ordersReportDetail" aria-live="polite"></div>
+      </div>
+    </div>
+
     <div class="group">
       <div class="group-head"><span class="group-title">Основные тумблеры</span><span class="group-hint">быстрый доступ</span></div>
       <div class="card">
@@ -531,18 +589,21 @@
 
 <div class="savebar">
   <div class="savebar-inner">
-    <button class="btn ghost" id="resetBtn" type="button">↺ Сбросить</button>
-    <button class="btn primary" id="saveBtn" type="button">✓ Сохранить настройки</button>
+    <div class="save-status" id="saveStatus" aria-live="polite">✓ настройки сохранены</div>
+    <div class="savebar-actions">
+      <button class="btn ghost" id="resetBtn" type="button">↺ Сбросить</button>
+      <button class="btn primary" id="saveBtn" type="button">✓ Сохранить настройки</button>
+    </div>
   </div>
 </div>
 
-<div class="toast" id="toast">Готово</div>
+<div class="toast" id="toast" role="status" aria-live="polite">Готово</div>
 
 <div class="overlay" id="tokenOverlay">
-  <div class="modal">
-    <h3>Вставить MRKT-токен</h3>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="tokenModalTitle">
+    <h3 id="tokenModalTitle">Вставить MRKT-токен</h3>
     <p>Открой MRKT → F12 → Network → <code>/api/v1/auth</code> → Response → <code>token</code>. Скопируй его сюда один раз — сохраним так же, как команда <code>/auth</code>, и больше не спросим.</p>
-    <input id="tokenInput" type="text" placeholder="AUTH_TOKEN" autocomplete="off" spellcheck="false">
+    <input id="tokenInput" type="text" placeholder="AUTH_TOKEN" aria-label="MRKT AUTH_TOKEN" autocomplete="off" spellcheck="false">
     <div class="modal-actions">
       <button class="btn ghost" id="cancelTokenBtn" type="button">Отмена</button>
       <button class="btn primary" id="confirmTokenBtn" type="button">Сохранить</button>
@@ -551,10 +612,10 @@
 </div>
 
 <div class="overlay" id="ordersOverlay">
-  <div class="modal preview-modal">
-    <h3>Поставить ордера?</h3>
+  <div class="modal preview-modal" role="dialog" aria-modal="true" aria-labelledby="ordersModalTitle">
+    <h3 id="ordersModalTitle">Поставить ордера?</h3>
     <p>Цены и статусы ниже — предпросмотр по текущим флорам, скидкам и живым ордерам. Ордера ещё не созданы. Бот поставит только недостающие, пустые скидки пропустит.</p>
-    <div class="orders-preview" id="ordersPreview"><div class="empty">⏳ Считаю цены по флорам…</div></div>
+    <div class="orders-preview" id="ordersPreview" aria-live="polite"><div class="skeleton"><i></i><i></i><i></i></div></div>
     <p class="preview-hint">Флор может измениться до запуска — финальные цены бот пересчитает.</p>
     <div class="modal-actions">
       <button class="btn ghost" id="cancelOrdersBtn" type="button">Отмена</button>
@@ -646,7 +707,7 @@
     const box = $("ordersPreview");
     if (!box) return;
     const seq = ++previewSeq;
-    box.innerHTML = '<div class="empty">⏳ Считаю цены по флорам…</div>';
+    box.innerHTML = '<div class="skeleton"><i></i><i></i><i></i></div>';
     try {
       const result = await api("/api/session/orders/preview", {
         settings: collectSettings(),
@@ -741,7 +802,59 @@
   };
   let feedDeadline = 0;
 
-  function applySettings(s) {
+  let settingsDirty = false;
+  let autosaveTimer = null;
+
+  function updateSaveStatus(kind, text) {
+    const node = $("saveStatus");
+    if (!node) return;
+    node.textContent = text;
+    node.className = "save-status" + (kind ? " " + kind : "");
+  }
+
+  function markSettingsSaved(text) {
+    settingsDirty = false;
+    updateSaveStatus("", text || "✓ настройки сохранены");
+  }
+
+  function markSettingsDirty() {
+    settingsDirty = true;
+    updateSaveStatus("dirty", "• есть несохранённые изменения");
+    try { localStorage.setItem("tkrm_settings", JSON.stringify(collectSettings())); } catch (e) {}
+    scheduleAutosave();
+  }
+
+  function scheduleAutosave() {
+    if (!INIT_DATA) return; // без API сохраняем только кнопкой/fallback
+    clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+      autosaveTimer = null;
+      if (settingsDirty) persistSettings(false);
+    }, 1200);
+  }
+
+  async function persistSettings(closeAfter) {
+    clearTimeout(autosaveTimer);
+    autosaveTimer = null;
+
+    const settings = collectSettings();
+    try {
+      await api("/api/session/settings", { settings });
+      markSettingsSaved("✓ сохранено на сервере");
+      if (closeAfter) setTimeout(() => { try { tg && tg.close(); } catch (e) {} }, 450);
+      return true;
+    } catch (e) {
+      settingsDirty = true;
+      updateSaveStatus("error", "• не сохранено — нажми «Сохранить»");
+      if (closeAfter) {
+        fallback(settings, "Настройки сохранены");
+        return true;
+      }
+      return false;
+    }
+  }
+
+  function applySettings(s, markClean) {
     Object.keys(ID_BY_KEY).forEach((key) => {
       const node = $(ID_BY_KEY[key]);
       if (!node) return;
@@ -755,6 +868,7 @@
       } else if (value !== null && value !== undefined && value !== "") node.value = value;
     });
     refreshDashboard();
+    if (markClean !== false) markSettingsSaved();
   }
 
   function collectSettings() {
@@ -799,7 +913,7 @@
       const chip = input.closest(".chip");
       if (chip) chip.classList.toggle("checked", input.checked);
       refreshDashboard();
-      try { localStorage.setItem("tkrm_settings", JSON.stringify(collectSettings())); } catch (e) {}
+      markSettingsDirty();
       if (
         $("ordersOverlay").classList.contains("show") &&
         /^orderDiscount\d$/.test(input.id)
@@ -811,6 +925,7 @@
     btn.addEventListener("click", () => {
       $("maxMultiplier").value = btn.dataset.multiplier;
       refreshDashboard();
+      markSettingsDirty();
     });
   });
 
@@ -835,6 +950,36 @@
     }
   }
 
+  function applyOrdersReport() {
+    const group = $("ordersReportGroup");
+    if (!group) return;
+
+    const last = currentState.orders_last_result;
+    if (!last || typeof last !== "object" || currentState.orders_running) {
+      group.hidden = true;
+      return;
+    }
+
+    group.hidden = false;
+    const ok = last.ok !== false;
+    $("reportCreated").textContent = Number(last.success || 0);
+    $("reportExisting").textContent = Number(last.existing_kept || 0);
+    $("reportSkipped").textContent = Number(last.skipped || 0);
+    $("reportFailed").textContent = Number(last.failed || 0);
+
+    const detail = $("ordersReportDetail");
+    detail.className = "report-detail" + (ok ? "" : " error");
+    detail.textContent = ok
+      ? "Обработано коллекций: " + Number(last.processed || 0) +
+        ". Недостающие ордера поставлены, уже стоявшие не тронуты."
+      : "Ошибка запуска: " + (last.error || "неизвестная");
+
+    const ts = Number(last.finished_ts || 0);
+    $("ordersReportTime").textContent = ts
+      ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "";
+  }
+
   function applyState(state) {
     currentState = { ...currentState, ...(state || {}) };
     const ok = !!currentState.auth_configured;
@@ -851,6 +996,7 @@
     feedDeadline = currentState.feed_enabled
       ? Date.now() + (currentState.feed_seconds_left || 0) * 1000
       : 0;
+    applyOrdersReport();
   }
 
   function tickFeed() {
@@ -874,7 +1020,7 @@
     try {
       const state = await api("/api/session/state", {});
       applyState(state);
-      if (state.settings) applySettings(state.settings);
+      if (state.settings && !settingsDirty) applySettings(state.settings);
     } catch (e) {
       if (!silent) toast("Не удалось обновить статус: " + e.message);
       const encoded = params.get("s");
@@ -1009,26 +1155,20 @@
   });
 
   async function saveSettings() {
-    const settings = collectSettings();
-    try {
-      await api("/api/session/settings", { settings });
-      toast("Настройки сохранены на сервере");
-    } catch (e) {
-      fallback(settings, "Настройки сохранены");
-      return;
-    }
-    setTimeout(() => { try { tg && tg.close(); } catch (e) {} }, 450);
+    const ok = await persistSettings(true);
+    if (ok) toast("Настройки сохранены на сервере");
   }
 
   $("saveBtn").addEventListener("click", saveSettings);
   $("resetBtn").addEventListener("click", () => {
-    applySettings(DEFAULTS);
-    toast("Настройки сброшены. Нажми «Сохранить».");
+    applySettings(DEFAULTS, false);
+    markSettingsDirty();
+    toast("Настройки сброшены — сохраню автоматически");
   });
 
   /* ---------------- INIT ---------------- */
   (function init() {
-    applySettings(DEFAULTS);
+    applySettings(DEFAULTS, false);
 
     const encoded = params.get("s");
     if (encoded) {
@@ -1036,8 +1176,8 @@
         let b64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
         while (b64.length % 4) b64 += "=";
         const decoded = JSON.parse(decodeURIComponent(escape(atob(b64))));
-        if (decoded.settings) applySettings(decoded.settings);
-        else applySettings(decoded);
+        if (decoded.settings) applySettings(decoded.settings, false);
+        else applySettings(decoded, false);
         if (decoded.state) applyState(decoded.state);
       } catch (e) {
         console.error("URL state error:", e);
@@ -1045,7 +1185,7 @@
     } else {
       try {
         const raw = localStorage.getItem("tkrm_settings");
-        if (raw) applySettings(JSON.parse(raw));
+        if (raw) applySettings(JSON.parse(raw), false);
       } catch (e) {}
     }
 
