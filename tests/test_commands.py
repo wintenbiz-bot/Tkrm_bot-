@@ -88,6 +88,22 @@ class CommandsTest(unittest.TestCase):
         finally:
             core.PENDING_CANCELS.clear()
 
+    def test_status_diagnostics_helpers(self):
+        self.assertEqual(core.format_clock(0), "—")
+        self.assertEqual(core.format_duration(65), "1 мин 5 сек")
+
+        session = core.get_or_create_session(999000222)
+        old = session.settings.get("auto_refresh_orders")
+        try:
+            session.settings["auto_refresh_orders"] = False
+            self.assertIn("выключена", core.describe_next_order_run(session))
+
+            core.record_mrkt_error(session, ValueError("boom"), "test")
+            self.assertEqual(session.last_mrkt_error["text"], "boom")
+            self.assertEqual(session.last_mrkt_error["source"], "test")
+        finally:
+            session.settings["auto_refresh_orders"] = old
+
     def test_apply_settings_keeps_empty_discounts_empty(self):
         session = core.get_or_create_session(999000111)
         session.settings.clear()

@@ -287,6 +287,11 @@ class UserSession:
         self.orders_running = False
         self.orders_last_result = None
 
+        # Диагностика фонового обновления ордеров и последней ошибки MRKT.
+        self.orders_refresh_last_ts = 0.0
+        self.orders_refresh_next_ts = 0.0
+        self.last_mrkt_error = None
+
         # Ручные покупки из inline-кнопки «Купить».
         # token -> {sale_id, price_nano, ...}
         self.pending_buys = {}
@@ -363,6 +368,11 @@ class UserSession:
             return False
 
         self.auth_ok = False
+        self.last_mrkt_error = {
+            "text": f"AUTH_TOKEN просрочен (source={source})",
+            "ts": time.time(),
+            "source": "auth",
+        }
         logger.warning(
             f"🔒 [user {self.telegram_id}] AUTH_TOKEN просрочен "
             f"(source={source}). Фоновые циклы остановлены."
@@ -949,6 +959,7 @@ async def start_order_refresh_loop(telegram_id: int):
 
 async def stop_order_refresh_loop(telegram_id: int):
     task = USER_ORDER_REFRESH_TASKS.pop(int(telegram_id), None)
+    get_or_create_session(telegram_id).orders_refresh_next_ts = 0.0
     if task and not task.done():
         task.cancel()
         try:
@@ -996,6 +1007,8 @@ async def apply_auth_token(
     session.auth_ok = True
     session._auth_fail_count = 0
     session._auth_notified = False
+    session.last_mrkt_error = None
+    session.orders_refresh_next_ts = 0.0
 
     save_users()
 
@@ -1180,15 +1193,24 @@ async def order_refresh_loop(telegram_id: int):
                         30.0,
                         SETTINGS.get("auto_refresh_interval", 300.0),
                     )
+                    session.orders_refresh_last_ts = time.time()
+                    session.orders_refresh_next_ts = (
+                        session.orders_refresh_last_ts + interval
+                    )
                     await asyncio.sleep(interval)
 
                 except asyncio.CancelledError:
                     raise
 
                 except Exception as e:
+                    record_mrkt_error(session, e, "order_refresh")
                     logger.warning(
                         f"⚠️ [user {telegram_id}] "
                         f"Ошибка order_refresh_loop: {e}"
+                    )
+                    session.orders_refresh_last_ts = time.time()
+                    session.orders_refresh_next_ts = (
+                        session.orders_refresh_last_ts + 30
                     )
                     await asyncio.sleep(30)
 
@@ -1506,6 +1528,49 @@ def take_cancel_confirmation(token: str, telegram_id: int) -> dict | None:
         return None
     PENDING_CANCELS.pop(token, None)
     return item
+
+
+def format_clock(ts: float) -> str:
+    if not ts:
+        return "—"
+    return time.strftime("%H:%M", time.localtime(float(ts)))
+
+
+def format_duration(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    minutes, secs = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours} ч {minutes} мин"
+    if minutes:
+        return f"{minutes} мин {secs} сек"
+    return f"{secs} сек"
+
+
+def record_mrkt_error(session, error, source: str = "mrkt") -> None:
+    """Последняя ошибка MRKT для /status — только текст, без токенов."""
+    session.last_mrkt_error = {
+        "text": str(error)[:300],
+        "ts": time.time(),
+        "source": source,
+    }
+
+
+def describe_next_order_run(session) -> str:
+    """Человекочитаемый ответ: когда фоновый цикл снова проверит флоры."""
+    if not session.settings.get("auto_refresh_orders", False):
+        return "автопроверка выключена"
+
+    task = USER_ORDER_REFRESH_TASKS.get(session.telegram_id)
+    if not task or task.done():
+        return "включена, но цикл не запущен"
+
+    now = time.time()
+    next_ts = float(session.orders_refresh_next_ts or 0)
+    if next_ts <= now:
+        return "скоро"
+
+    return f"через {format_duration(next_ts - now)} в {format_clock(next_ts)}"
 
 
 async def set_bot_commands() -> bool:
@@ -2029,7 +2094,10 @@ async def cmd_status(message: Message):
 
     if session.feed_active():
         left = session.feed_seconds_left()
-        feed_text = f"активен, осталось {left // 60} мин {left % 60} сек"
+        feed_text = (
+            f"активен до {format_clock(session.feed_enabled_until)} "
+            f"(осталось {format_duration(left)})"
+        )
     else:
         feed_text = "выключен"
 
@@ -2042,6 +2110,7 @@ async def cmd_status(message: Message):
         f"<b>{'ок' if session.auth_ok else 'просрочен'}</b>",
         f"⏱ Feed: <b>{feed_text}</b>",
         f"🚀 Ордера: <b>{'выполняются' if session.orders_running else 'свободны'}</b>",
+        f"🔄 Автопроверка ордеров: <b>{describe_next_order_run(session)}</b>",
         f"🎯 Скидок активно: <b>{discounts_active} из 4</b>",
         f"📊 Таблица P&amp;L: "
         f"<b>{'привязана' if session.apps_script_url else 'не привязана'}</b>",
@@ -2053,10 +2122,20 @@ async def cmd_status(message: Message):
                 balance_nano = await get_balance_nano(client)
             lines.append(f"💳 Баланс: <b>{format_ton(balance_nano)} TON</b>")
         except Exception as e:
+            record_mrkt_error(session, e, "balance")
             logger.warning(f"⚠️ /status: не удалось получить баланс: {e}")
             lines.append("💳 Баланс: <b>не удалось получить</b>")
     else:
         lines.append("💳 Баланс: <i>подключите токен</i>")
+
+    error = session.last_mrkt_error
+    if isinstance(error, dict) and error.get("text"):
+        lines.append("")
+        lines.append(
+            f"⚠️ Последняя ошибка MRKT в "
+            f"{format_clock(error.get('ts', 0))}: "
+            f"<i>{html_escape(str(error['text'])[:200])}</i>"
+        )
 
     lines.append("")
     lines.append("Подробнее: <code>/orders_status</code>, <code>/feed_status</code>")
@@ -2087,6 +2166,7 @@ async def cmd_orders_status(message: Message):
         async with httpx.AsyncClient(timeout=15.0) as client:
             all_orders, _cursor = await mgr.get_my_orders(client, count=100)
     except Exception as e:
+        record_mrkt_error(session, e, "orders_status")
         logger.warning(f"⚠️ /orders_status: не удалось получить ордера: {e}")
         await message.answer("⚠️ Не удалось получить ордера из MRKT. Попробуй позже.")
         return
@@ -2450,6 +2530,7 @@ async def process_confirm_cancel_orders(callback: CallbackQuery):
             "⏳ Подожди ~10 секунд перед повторным запуском ордеров."
         )
     except Exception as e:
+        record_mrkt_error(session, e, "cancel_all")
         logger.exception(f"Ошибка отмены всех ордеров: {e}")
         await msg.edit_text(
             f"❌ Не удалось отменить ордера: "
@@ -2519,6 +2600,7 @@ async def cmd_cancel_collection_orders(message: Message):
                 client, collection
             )
     except Exception as e:
+        record_mrkt_error(session, e, "cancel_collection")
         logger.warning(f"⚠️ /cancel_collection: не удалось получить ордера: {e}")
         await message.answer(
             "⚠️ Не удалось проверить ордера коллекции в MRKT. Попробуй позже."
@@ -2623,6 +2705,7 @@ async def process_target_cancel(callback: CallbackQuery):
 
         await msg.edit_text(text, parse_mode=ParseMode.HTML)
     except Exception as e:
+        record_mrkt_error(session, e, "cancel_target")
         logger.exception(f"Ошибка точечной отмены ордеров: {e}")
         await msg.edit_text(
             f"❌ Не удалось отменить: {html_escape(str(e)[:500])}"
@@ -6073,6 +6156,7 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
         )
         return session.orders_last_result
     except Exception as e:
+        record_mrkt_error(session, e, "orders_sync")
         logger.exception(f"Ошибка Mini App order sync user={telegram_id}: {e}")
         session.orders_last_result = {
             "ok": False,
