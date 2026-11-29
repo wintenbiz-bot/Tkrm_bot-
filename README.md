@@ -107,6 +107,8 @@ URL Apps Script привязывается отдельно каждому по�
 | `/sheet URL`, `/sheet_status` | Google Таблица |
 | `/start_orders` | Поставить ордера (с подтверждением) |
 | `/cancel_orders`, `/cancel_all_orders` | Снять все ордера (с подтверждением) |
+| `/cancel_order <id>` | Снять один ордер по ID из `/orders_status` |
+| `/cancel_collection <название>` | Снять живые ордера одной коллекции |
 | `/cleanup_orders` | Удалить дубли (с подтверждением) |
 | `/test_orders`, `/test_sample` | Тестовые прогоны |
 | `/gift НОМЕР` или `#НОМЕР` | История подарка |

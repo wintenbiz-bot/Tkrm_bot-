@@ -8,6 +8,8 @@ import logging
 import math
 import os
 import random
+import re
+import secrets
 import time
 import traceback
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
@@ -1390,6 +1392,8 @@ BOT_COMMANDS = [
     BotCommand(command="sheet_status", description="🧾 Статус Таблицы"),
     BotCommand(command="start_orders", description="🚀 Поставить ордера"),
     BotCommand(command="cancel_orders", description="🗑 Снять все ордера"),
+    BotCommand(command="cancel_order", description="🗑 Снять один ордер по ID"),
+    BotCommand(command="cancel_collection", description="🗑 Снять ордера коллекции"),
     BotCommand(command="cleanup_orders", description="🧹 Очистить дубли ордеров"),
     BotCommand(command="test_orders", description="🧪 Тест ордеров"),
     BotCommand(command="test_sample", description="🔍 Тест выборки (50)"),
@@ -1418,6 +1422,8 @@ HELP_TEXT = (
     "<b>Ордера</b>\n"
     "<code>/start_orders</code> — поставить (с подтверждением)\n"
     "<code>/cancel_orders</code> — снять все (с подтверждением)\n"
+    "<code>/cancel_order ID</code> — снять один ордер\n"
+    "<code>/cancel_collection Название</code> — снять ордера коллекции\n"
     "<code>/cleanup_orders</code> — удалить дубли\n"
     "<code>/test_orders</code>, <code>/test_sample</code> — тесты\n\n"
     "<b>Прочее</b>\n"
@@ -1426,6 +1432,80 @@ HELP_TEXT = (
     "Кнопки «🚀 Запустить ордера» и «🗑 Снять все ордера» "
     "делают то же самое, что команды."
 )
+
+
+# Точечная отмена: подтверждение живёт только в памяти и только для автора запроса.
+PENDING_CANCELS = {}
+CANCEL_CONFIRM_TTL = 600
+
+
+def parse_cancel_order_arg(text: str) -> str | None:
+    """Достаёт order ID из /cancel_order; пусто/мусор → None."""
+    parts = (text or "").split(None, 1)
+    if len(parts) < 2:
+        return None
+    value = parts[1].strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+        return None
+    return value
+
+
+def parse_cancel_collection_arg(text: str) -> str | None:
+    """Достаёт название коллекции из /cancel_collection."""
+    parts = (text or "").split(" ", 1)
+    if len(parts) < 2:
+        return None
+    value = parts[1].strip()
+    if not value or len(value) > 120:
+        return None
+    return value
+
+
+def cleanup_pending_cancels() -> None:
+    now = time.time()
+    for token in list(PENDING_CANCELS):
+        if now - PENDING_CANCELS[token]["ts"] > CANCEL_CONFIRM_TTL:
+            PENDING_CANCELS.pop(token, None)
+
+
+def create_cancel_confirmation(
+    telegram_id: int,
+    kind: str,
+    value: str,
+) -> tuple[str, InlineKeyboardMarkup]:
+    cleanup_pending_cancels()
+    token = secrets.token_urlsafe(6)
+    PENDING_CANCELS[token] = {
+        "telegram_id": int(telegram_id),
+        "kind": kind,
+        "value": value,
+        "ts": time.time(),
+    }
+
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Да, отменить",
+                    callback_data=f"target_cancel:yes:{token}",
+                ),
+                InlineKeyboardButton(
+                    text="❌ Отмена",
+                    callback_data=f"target_cancel:no:{token}",
+                ),
+            ]
+        ]
+    )
+    return token, markup
+
+
+def take_cancel_confirmation(token: str, telegram_id: int) -> dict | None:
+    cleanup_pending_cancels()
+    item = PENDING_CANCELS.get(token)
+    if not item or item["telegram_id"] != int(telegram_id):
+        return None
+    PENDING_CANCELS.pop(token, None)
+    return item
 
 
 async def set_bot_commands() -> bool:
@@ -2066,7 +2146,11 @@ async def cmd_orders_status(message: Message):
         )
 
     lines.append("")
-    lines.append("Снять все: <code>/cancel_orders</code> (с подтверждением)")
+    lines.append(
+        "Снять все: <code>/cancel_orders</code> (с подтверждением)\n"
+        "Снять один: <code>/cancel_order &lt;id&gt;</code>\n"
+        "По коллекции: <code>/cancel_collection &lt;название&gt;</code>"
+    )
 
     await message.answer(
         "\n".join(lines),
@@ -2371,6 +2455,181 @@ async def process_confirm_cancel_orders(callback: CallbackQuery):
             f"❌ Не удалось отменить ордера: "
             f"{html_escape(str(e)[:500])}"
         )
+
+
+def _cancel_prechecks(session) -> str | None:
+    """Общие проверки перед запросом подтверждения точечной отмены."""
+    if not session.auth_token:
+        return "🔐 Сначала привяжи AUTH_TOKEN через /auth."
+    if orders_blocked(session):
+        return "🚫 Функция ордеров недоступна"
+    if session.orders_running:
+        return "⚠️ Другая операция с ордерами уже выполняется!"
+    return None
+
+
+@dp.message(F.text.startswith("/cancel_order"))
+async def cmd_cancel_one_order(message: Message):
+    order_id = parse_cancel_order_arg(message.text)
+    if not order_id:
+        await message.answer(
+            "Укажи ID ордера: <code>/cancel_order 12345</code>\n"
+            "ID можно взять из /orders_status.",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    session = get_current_session()
+    problem = _cancel_prechecks(session)
+    if problem:
+        await message.answer(problem)
+        return
+
+    _, markup = create_cancel_confirmation(
+        session.telegram_id, "order", order_id
+    )
+    await message.answer(
+        f"🗑 Отменить ордер <code>{html_escape(order_id)}</code>?\n\n"
+        "Ордер будет отменён, только если он ещё жив и принадлежит твоему аккаунту.",
+        reply_markup=markup,
+        parse_mode=ParseMode.HTML,
+    )
+
+
+@dp.message(F.text.startswith("/cancel_collection"))
+async def cmd_cancel_collection_orders(message: Message):
+    collection = parse_cancel_collection_arg(message.text)
+    if not collection:
+        await message.answer(
+            "Укажи название коллекции: "
+            "<code>/cancel_collection Название</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    session = get_current_session()
+    problem = _cancel_prechecks(session)
+    if problem:
+        await message.answer(problem)
+        return
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            live = await session.orders_manager.get_orders_by_collection(
+                client, collection
+            )
+    except Exception as e:
+        logger.warning(f"⚠️ /cancel_collection: не удалось получить ордера: {e}")
+        await message.answer(
+            "⚠️ Не удалось проверить ордера коллекции в MRKT. Попробуй позже."
+        )
+        return
+
+    if not live:
+        await message.answer(
+            f"У коллекции «{html_escape(collection)}» нет живых ордеров."
+        )
+        return
+
+    _, markup = create_cancel_confirmation(
+        session.telegram_id, "collection", collection
+    )
+    await message.answer(
+        f"🗑 Отменить <b>{len(live)}</b> живых ордеров коллекции "
+        f"«{html_escape(collection)}»?\n\n"
+        "Просроченные и уже выполненные затронуты не будут.",
+        reply_markup=markup,
+        parse_mode=ParseMode.HTML,
+    )
+
+
+@dp.callback_query(F.data.startswith("target_cancel:"))
+async def process_target_cancel(callback: CallbackQuery):
+    parts = (callback.data or "").split(":", 2)
+    if len(parts) != 3:
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+
+    action, token = parts[1], parts[2]
+    session = get_current_session()
+
+    if action == "no":
+        take_cancel_confirmation(token, session.telegram_id)
+        await callback.message.edit_text("❌ Отмена отменена.")
+        await callback.answer()
+        return
+
+    if action != "yes":
+        await callback.answer("Некорректный запрос", show_alert=True)
+        return
+
+    item = take_cancel_confirmation(token, session.telegram_id)
+    if not item:
+        await callback.answer(
+            "Подтверждение устарело или не ваше", show_alert=True
+        )
+        return
+
+    problem = _cancel_prechecks(session)
+    if problem:
+        await callback.answer(problem, show_alert=True)
+        return
+
+    await callback.answer()
+    msg = await callback.message.edit_text("🔄 Отменяю ордер(ы)…")
+
+    was_running = session.orders_running
+    session.orders_running = True
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            if item["kind"] == "order":
+                orders, _cursor = await session.orders_manager.get_my_orders(
+                    client, count=100
+                )
+                target_id = str(item["value"])
+                target = next(
+                    (
+                        o for o in orders
+                        if str(o.get("id") or o.get("orderId") or "") == target_id
+                        and session.orders_manager.is_order_live(o)
+                    ),
+                    None,
+                )
+                if not target:
+                    await msg.edit_text(
+                        "⚠️ Ордер не найден среди живых — возможно, он уже "
+                        "исполнен или отменён."
+                    )
+                    return
+
+                ok = await session.orders_manager.cancel_order(
+                    client, target_id
+                )
+                text = (
+                    f"✅ Ордер <code>{html_escape(target_id)}</code> отменён."
+                    if ok
+                    else f"❌ MRKT не отменил ордер <code>{html_escape(target_id)}</code>."
+                )
+            elif item["kind"] == "collection":
+                count = await session.orders_manager.cancel_orders_by_collection(
+                    client, item["value"]
+                )
+                text = (
+                    f"✅ Отменено ордеров коллекции "
+                    f"«{html_escape(item['value'])}»: <b>{count}</b>."
+                )
+            else:
+                text = "❌ Неизвестный тип отмены."
+
+        await msg.edit_text(text, parse_mode=ParseMode.HTML)
+    except Exception as e:
+        logger.exception(f"Ошибка точечной отмены ордеров: {e}")
+        await msg.edit_text(
+            f"❌ Не удалось отменить: {html_escape(str(e)[:500])}"
+        )
+    finally:
+        session.orders_running = was_running
+
 
 # ============================================================
 # /STATS / PROFILE

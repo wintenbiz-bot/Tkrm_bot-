@@ -24,7 +24,8 @@ class CommandsTest(unittest.TestCase):
         for expected in (
             "start", "help", "status", "orders_status", "auth",
             "settings", "feed", "stats", "profit", "start_orders",
-            "cancel_orders", "cleanup_orders",
+            "cancel_orders", "cancel_order", "cancel_collection",
+            "cleanup_orders",
         ):
             self.assertIn(expected, commands)
 
@@ -32,7 +33,8 @@ class CommandsTest(unittest.TestCase):
         for command in (
             "/help", "/status", "/orders_status", "/auth", "/feed",
             "/settings", "/stats", "/profit", "/start_orders",
-            "/cancel_orders", "/cleanup_orders", "/gift",
+            "/cancel_orders", "/cancel_order ID",
+            "/cancel_collection Название", "/cleanup_orders", "/gift",
         ):
             self.assertIn(command, core.HELP_TEXT)
 
@@ -48,6 +50,43 @@ class CommandsTest(unittest.TestCase):
         self.assertTrue(core.has_order_discounts({keys[0]: 0}))
         self.assertTrue(core.has_order_discounts({keys[0]: "30"}))
         self.assertFalse(core.has_order_discounts({keys[0]: 100}))
+
+    def test_cancel_command_parsers(self):
+        self.assertEqual(core.parse_cancel_order_arg("/cancel_order 123"), "123")
+        self.assertEqual(
+            core.parse_cancel_order_arg("/cancel_order abc-123_Ok"),
+            "abc-123_Ok",
+        )
+        self.assertIsNone(core.parse_cancel_order_arg("/cancel_order"))
+        self.assertIsNone(core.parse_cancel_order_arg("/cancel_order ../bad"))
+
+        self.assertEqual(
+            core.parse_cancel_collection_arg(
+                "/cancel_collection Foo Bar"
+            ),
+            "Foo Bar",
+        )
+        self.assertIsNone(
+            core.parse_cancel_collection_arg("/cancel_collection")
+        )
+
+    def test_cancel_confirmation_is_bound_to_user(self):
+        core.PENDING_CANCELS.clear()
+        try:
+            token, markup = core.create_cancel_confirmation(
+                111, "order", "123"
+            )
+            buttons = markup.inline_keyboard[0]
+            self.assertIn(f"target_cancel:yes:{token}", buttons[0].callback_data)
+
+            # Другой пользователь не может подтвердить чужой запрос.
+            self.assertIsNone(core.take_cancel_confirmation(token, 222))
+            self.assertEqual(
+                core.take_cancel_confirmation(token, 111)["value"], "123"
+            )
+            self.assertIsNone(core.take_cancel_confirmation(token, 111))
+        finally:
+            core.PENDING_CANCELS.clear()
 
     def test_apply_settings_keeps_empty_discounts_empty(self):
         session = core.get_or_create_session(999000111)
