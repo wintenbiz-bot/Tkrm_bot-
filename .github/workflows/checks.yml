@@ -21,7 +21,10 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version-file: .python-version
+          # ubuntu-latest уже 26.04, где точного патча 3.11.9 может не быть.
+          # Для тестов достаточно любой свежей 3.11.x; Render всё равно
+          # принудительно использует 3.11.9 через .python-version.
+          python-version: "3.11"
           cache: pip
 
       - name: Install dependencies
