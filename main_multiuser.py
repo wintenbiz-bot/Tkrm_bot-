@@ -39,6 +39,8 @@ from aiogram.types import (
     ChosenInlineResult,
 )
 
+from telegram_style import button, h, page, row, stacked
+
 # Настройка логирования
 logging.basicConfig(
     level=logging.INFO,
@@ -1812,37 +1814,44 @@ async def cmd_start(message: Message):
     session = get_current_session()
 
     if not session.auth_token:
-        start_kb = ReplyKeyboardMarkup(
-            keyboard=[
-                [
-                    KeyboardButton(
-                        text="🔑 Подключить через Mini App",
-                        web_app=WebAppInfo(
-                            url=build_webapp_url(session)
-                        ),
-                    ),
-                ],
-            ],
-            resize_keyboard=True,
+        start_kb = stacked(
+            button(
+                "🔑 Подключить через Mini App",
+                web_app_url=build_webapp_url(session),
+            ),
+            button("⌨️ Ввести токен вручную", callback_data="ui:auth_help"),
+            button("🎁 Открыть MRKT", callback_data="ui:mrkt"),
         )
 
         await message.answer(
-            "👋 Привет!\n\n"
-            "Нажми кнопку ниже и открой Mini App — "
-            "бот сам получит MRKT-токен через официальный "
-            "<code>/api/v1/auth</code>. F12 и ручное копирование "
-            "больше не нужны.\n\n"
-            "Резервный вариант: "
-            "<code>/auth ТВОЙ_AUTH_TOKEN</code>.",
+            page(
+                "👋 TKRM Sniper",
+                "Подключи MRKT-аккаунт один раз — дальше F12 "
+                "и ручное копирование токена не нужны.",
+                note="Резервный вариант: /auth ТВОЙ_AUTH_TOKEN",
+            ),
             parse_mode=ParseMode.HTML,
             reply_markup=start_kb,
         )
         return
 
+    start_kb = stacked(
+        button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
+        button("⏱ Feed на 30 мин", callback_data="ui:feed_on"),
+        button("🚀 Запустить ордера", callback_data="ui:orders"),
+        button("📊 Профиль", callback_data="ui:status"),
+        button("⚙️ Настройки", callback_data="ui:settings"),
+    )
+
     await message.answer(
-        "👋 Бот готов к работе с твоим MRKT аккаунтом!\n"
-        "Используй меню снизу:",
-        reply_markup=main_reply_keyboard,
+        page(
+            "✅ Аккаунт подключён",
+            "Всё готово. Выбери действие кнопкой ниже — "
+            "меню всегда можно открыть и командами.",
+            note="Feed по умолчанию выключен",
+        ),
+        parse_mode=ParseMode.HTML,
+        reply_markup=start_kb,
     )
 
 
@@ -1869,16 +1878,21 @@ async def cmd_auth(message: Message):
         source="cmd_auth",
     )
 
+    auth_kb = stacked(
+        button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
+        button("⏱ Feed на 30 мин", callback_data="ui:feed_on"),
+        button("📊 Профиль", callback_data="ui:status"),
+    )
+
     await message.answer(
-        "✅ AUTH_TOKEN сохранён и привязан "
-        "к твоему Telegram аккаунту.\n\n"
-        "Теперь этот пользователь работает "
-        "полностью отдельно от остальных.\n\n"
-        "Мониторинг feed по-прежнему выключен — "
-        "включи его командой <code>/feed</code> "
-        "или кнопкой в Mini App.",
+        page(
+            "✅ AUTH_TOKEN сохранён",
+            row("Аккаунт", "привязан к твоему Telegram ID"),
+            row("Режим", "каждый пользователь отдельно"),
+            note="Feed по-прежнему выключен — включи его кнопкой выше",
+        ),
         parse_mode=ParseMode.HTML,
-        reply_markup=main_reply_keyboard,
+        reply_markup=auth_kb,
     )
 
 
@@ -1908,12 +1922,18 @@ async def cmd_feed_on(message: Message):
     )
 
     await message.answer(
-        "▶️ <b>Мониторинг feed включён на 30 минут.</b>\n\n"
-        "Бот будет опрашивать MRKT только в этом окне. "
-        "По истечении 30 минут опрос остановится автоматически.\n\n"
-        "Остановить раньше: <code>/feed_off</code>",
+        page(
+            "▶️ Feed включён",
+            row("Окно мониторинга", "30 минут"),
+            "MRKT опрашивается только в этом окне. "
+            "По истечении времени опрос остановится сам.",
+            note="Остановить раньше: /feed_off",
+        ),
         parse_mode=ParseMode.HTML,
-        reply_markup=main_reply_keyboard,
+        reply_markup=stacked(
+            button("⏹ Остановить feed", callback_data="ui:feed_off"),
+            button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
+        ),
     )
 
 
@@ -1927,11 +1947,16 @@ async def cmd_feed_off(message: Message):
     await disable_feed_monitoring(session.telegram_id)
 
     await message.answer(
-        "⏹ <b>Мониторинг feed остановлен.</b>\n\n"
-        "MRKT больше не опрашивается. "
-        "Включить снова: <code>/feed</code>",
+        page(
+            "⏹ Feed остановлен",
+            "MRKT больше не опрашивается. Можно включить окно "
+            "заново на 30 минут.",
+        ),
         parse_mode=ParseMode.HTML,
-        reply_markup=main_reply_keyboard,
+        reply_markup=stacked(
+            button("⏱ Feed на 30 мин", callback_data="ui:feed_on"),
+            button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
+        ),
     )
 
 
@@ -1940,21 +1965,31 @@ async def cmd_feed_status(message: Message):
     session = get_current_session()
 
     if session.feed_active():
-        text = (
-            f"▶️ Feed активен: ещё "
-            f"<b>{session.feed_seconds_left() // 60} мин "
-            f"{session.feed_seconds_left() % 60} сек</b>.\n"
-            f"Интервал опроса: "
-            f"{SETTINGS.get('poll_interval', 1.0)} сек."
+        text = page(
+            "▶️ Feed активен",
+            row(
+                "Осталось",
+                f"{session.feed_seconds_left() // 60} мин "
+                f"{session.feed_seconds_left() % 60} сек",
+            ),
+            row("Интервал опроса", f"{SETTINGS.get('poll_interval', 1.0)} сек"),
+        )
+        markup = stacked(
+            button("⏹ Остановить feed", callback_data="ui:feed_off"),
+            button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
         )
     else:
-        text = (
-            "⏸ Feed выключен. Бот не стучится в MRKT "
-            "для проверки ленты.\n\n"
-            "Включить на 30 минут: <code>/feed</code>"
+        text = page(
+            "⏸ Feed выключен",
+            "Бот не опрашивает MRKT, пока ты не включишь окно мониторинга.",
+            note="Включить на 30 минут: /feed",
+        )
+        markup = stacked(
+            button("⏱ Feed на 30 мин", callback_data="ui:feed_on"),
+            button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
         )
 
-    await message.answer(text, parse_mode=ParseMode.HTML)
+    await message.answer(text, parse_mode=ParseMode.HTML, reply_markup=markup)
 
 
 @dp.message(F.text.startswith("/sheet "))
@@ -1980,9 +2015,17 @@ async def cmd_set_sheet(message: Message):
     save_users()
 
     await message.answer(
-        "✅ URL Google Таблицы сохранён.\n"
-        "Теперь при нажатии «📈 Прибыль (P&L)» "
-        "сделки будут дописываться автоматически."
+        page(
+            "✅ Google Таблица привязана",
+            "При нажатии «📈 Прибыль (P&L)» сделки будут "
+            "дописываться автоматически.",
+            note="Статус можно проверить командой /sheet_status",
+        ),
+        parse_mode=ParseMode.HTML,
+        reply_markup=stacked(
+            button("📈 Открыть P&L", callback_data="ui:profit"),
+            button("⚙️ Настройки", callback_data="ui:settings"),
+        ),
     )
 
 
@@ -1992,18 +2035,30 @@ async def cmd_sheet_status(message: Message):
 
     if not session.apps_script_url:
         await message.answer(
-            "⚠️ Google Таблица не привязана.\n"
-            "Отправь: <code>/sheet https://script.google.com/macros/s/.../exec</code>",
+            page(
+                "⚠️ Google Таблица не привязана",
+                "Отправь команду с ссылкой Apps Script:",
+                "<code>/sheet https://script.google.com/macros/s/.../exec</code>",
+            ),
             parse_mode=ParseMode.HTML,
+            reply_markup=stacked(
+                button("⚙️ Настройки", callback_data="ui:settings"),
+            ),
         )
         return
 
     suffix = session.apps_script_url[-16:]
     await message.answer(
-        f"✅ Google Таблица привязана.\n"
-        f"URL: <code>...{suffix}</code>\n\n"
-        "Нажми «📈 Прибыль (P&L)», чтобы отправить сделки.",
+        page(
+            "✅ Google Таблица привязана",
+            f"URL: <code>...{h(suffix)}</code>",
+            "Нажми кнопку ниже, чтобы отправить сделки.",
+        ),
         parse_mode=ParseMode.HTML,
+        reply_markup=stacked(
+            button("📈 Открыть P&L", callback_data="ui:profit"),
+            button("⚙️ Настройки", callback_data="ui:settings"),
+        ),
     )
 
 
@@ -2349,51 +2404,57 @@ async def open_settings(message: Message):
 
     url = build_webapp_url(session)
 
-    reply_kb = ReplyKeyboardMarkup(
-        keyboard=[
-            [
-                KeyboardButton(
-                    text="⚙️ Открыть настройки Mini App",
-                    web_app=WebAppInfo(url=url),
-                ),
-            ],
-            [
-                KeyboardButton(text="⬅️ Назад"),
-                KeyboardButton(text="🎁 Открыть MRKT"),
-            ],
-        ],
-        resize_keyboard=True,
-    )
-
     await message.answer(
-        "Открой панель управления:",
-        reply_markup=reply_kb,
+        page(
+            "⚙️ Панель управления",
+            "Токен, feed, скидки ордеров и статус аккаунта — "
+            "всё в одном Mini App.",
+            note="Настройки сохраняются на сервере",
+        ),
+        parse_mode=ParseMode.HTML,
+        reply_markup=stacked(
+            button("⚙️ Открыть Mini App", web_app_url=url),
+            button("🎁 Открыть MRKT", callback_data="ui:mrkt"),
+            button("⬅️ Назад", callback_data="ui:back"),
+        ),
     )
 
 @dp.message(F.text == "⬅️ Назад")
 async def cmd_back_to_main(message: Message):
+    session = get_current_session()
     await message.answer(
-        "Главное меню:",
-        reply_markup=main_reply_keyboard,
+        page(
+            "🏠 Главное меню",
+            "Выбери действие кнопкой ниже или отправь команду.",
+        ),
+        parse_mode=ParseMode.HTML,
+        reply_markup=stacked(
+            button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
+            button("📊 Профиль", callback_data="ui:status"),
+            button("📈 Прибыль (P&L)", callback_data="ui:profit"),
+            button("⏱ Feed на 30 мин", callback_data="ui:feed_on"),
+            button("🚀 Запустить ордера", callback_data="ui:orders"),
+        ),
     )
 
 @dp.message(F.text == "🎁 Открыть MRKT")
 async def cmd_open_mrkt(message: Message):
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="📱 Открыть Mini App MRKT",
-                    url="https://t.me/mrkt/app",
-                )
-            ],
-        ]
-    )
-
+    session = get_current_session()
     await message.answer(
-        "🎁 <b>Официальный MRKT</b>\n\nНажми кнопку ниже:",
-        reply_markup=keyboard,
+        page(
+            "🎁 Официальный MRKT",
+            "Маркетплейс gifts в Telegram. Открой его напрямую "
+            "или вернись в панель бота.",
+        ),
         parse_mode=ParseMode.HTML,
+        reply_markup=stacked(
+            button("🚀 Открыть MRKT", url="https://t.me/mrkt/app"),
+            button(
+                "⚙️ Моя панель",
+                web_app_url=build_webapp_url(session),
+            ),
+            button("⬅️ Назад", callback_data="ui:back"),
+        ),
     )
 # ============================================================
 # INLINE MODE — ОБНОВЛЕНИЕ AUTH_TOKEN ИЗ MINI APP
@@ -5322,25 +5383,24 @@ async def cmd_cancel_one_order_test(message: Message):
         coll = target.get("collectionName", "—")
         model = target.get("modelName", "—")
 
-        kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="🗑 Подтвердить отмену", 
-                        callback_data=f"confirm_cancel_one:{order_id}"
-                    ),
-                    InlineKeyboardButton(text="❌ Отмена", callback_data="cancel_start_orders"),
-                ]
-            ]
+        kb = stacked(
+            button(
+                "🗑 Подтвердить отмену",
+                callback_data=f"confirm_cancel_one:{order_id}",
+            ),
+            button("❌ Отмена", callback_data="cancel_start_orders"),
         )
 
         await message.answer(
-            f"🧪 <b>ТЕСТ ЭНДПОИНТА ОТМЕНЫ</b>\n\n"
-            f"Найден ордер:\n"
-            f"• Коллекция: <b>{coll}</b>\n"
-            f"• Модель: <b>{model}</b>\n"
-            f"• ID: <code>{order_id}</code>\n\n"
-            f"⚠️ Нажмите кнопку ниже, чтобы проверить отмену <b>ОДНОГО</b> ордера.",
+            page(
+                "🧪 Тест отмены одного ордера",
+                "\n".join([
+                    row("Коллекция", coll),
+                    row("Модель", model),
+                    f"ID: <code>{h(order_id)}</code>",
+                ]),
+                note="Будет отменён ровно один ордер",
+            ),
             reply_markup=kb,
             parse_mode=ParseMode.HTML,
         )
@@ -5393,20 +5453,27 @@ async def cmd_start_orders_confirm(message: Message):
         await message.answer("⚠️ Массовая установка ордеров уже выполняется!")
         return
 
-    # Создаем инлайн-кнопки подтверждения
-    confirm_kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="✅ ДА, ЗАПУСКАЕМ", callback_data="confirm_start_orders"),
-                InlineKeyboardButton(text="❌ ОТМЕНА", callback_data="cancel_start_orders"),
-            ]
-        ]
+    confirm_kb = stacked(
+        button("✅ Да, запускаем", callback_data="confirm_start_orders"),
+        button("❌ Отмена", callback_data="cancel_start_orders"),
     )
 
+    active = [
+        key for key in (
+            "order_discount_1", "order_discount_2",
+            "order_discount_3", "order_discount_4",
+        )
+        if SETTINGS.get(key) not in (None, "")
+    ]
+
     await message.answer(
-        "⚠️ <b>ВНИМАНИЕ! Вы запускаете РЕАЛЬНУЮ установку ордеров.</b>\n\n"
-        "Будут отправлены запросы на маркетплейс.\n"
-        "Вы уверены, что хотите продолжить?",
+        page(
+            "🚀 Запуск реальных ордеров",
+            row("Скидок активно", f"{len(active)} из 4"),
+            "Бот проверит коллекции и поставит только недостающие "
+            "ордера. Пустые скидки пропускаются.",
+            note="Запросы уходят на маркетплейс",
+        ),
         reply_markup=confirm_kb,
         parse_mode=ParseMode.HTML,
     )
@@ -5457,12 +5524,16 @@ async def process_start_orders(callback: CallbackQuery):
             )
 
         await msg.edit_text(
-            "🚀 <b>Синхронизация завершена</b>\n\n"
-            f"📋 Обработано коллекций: <b>{result['processed']}</b>\n"
-            f"✅ Уже стояло нужных: <b>{result['existing_kept']}</b>\n"
-            f"🆕 Создано новых: <b>{result['success']}</b>\n"
-            f"⏭ Пропущено: <b>{result['skipped']}</b>\n"
-            f"❌ Ошибок: <b>{result['failed']}</b>",
+            page(
+                "🚀 Синхронизация завершена",
+                "\n".join([
+                    row("Коллекций", result["processed"]),
+                    row("Уже стояло", result["existing_kept"]),
+                    row("Создано новых", result["success"]),
+                    row("Пропущено", result["skipped"]),
+                    row("Ошибок", result["failed"]),
+                ]),
+            ),
             parse_mode=ParseMode.HTML,
         )
     except Exception as e:
@@ -5578,27 +5649,20 @@ async def cmd_cleanup_orders(message: Message):
         await message.answer("⚠️ Другая операция с ордерами уже выполняется!")
         return
 
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ ОТМЕНИТЬ ДУБЛИ",
-                    callback_data="confirm_cleanup_orders",
-                ),
-                InlineKeyboardButton(
-                    text="❌ ОТМЕНА",
-                    callback_data="cancel_cleanup_orders",
-                ),
-            ]
-        ]
+    keyboard = stacked(
+        button("✅ ОТМЕНИТЬ ДУБЛИ", callback_data="confirm_cleanup_orders"),
+        button("❌ Отмена", callback_data="cancel_cleanup_orders"),
     )
 
     await message.answer(
-        "🧹 <b>Очистка дублей ордеров</b>\n\n"
-        "Оставлю по одному самому старому живому ордеру на каждую цену "
-        "в каждой коллекции из <code>orders_to_create.json</code>.\n"
-        "Остальные живые дубли будут <b>отменены</b>.\n\n"
-        "Просроченные и уже отменённые орdera не трогаются.",
+        page(
+            "🧹 Очистка дублей ордеров",
+            "Оставлю по одному самому старому живому ордеру на каждую "
+            "цену в каждой коллекции из <code>orders_to_create.json</code>.",
+            "Остальные живые дубли будут <b>отменены</b>. "
+            "Просроченные и уже отменённые не трогаются.",
+            note="Действие требует подтверждения",
+        ),
         reply_markup=keyboard,
         parse_mode=ParseMode.HTML,
     )
@@ -5640,13 +5704,17 @@ async def process_cleanup_orders(callback: CallbackQuery):
             )
 
         await msg.edit_text(
-            "🧹 <b>Очистка завершена</b>\n\n"
-            f"📋 Проверено коллекций: <b>{result['processed']}</b>\n"
-            f"✅ Оставлено ордеров: <b>{result['kept']}</b>\n"
-            f"🧹 Найдено дублей: <b>{result['duplicates']}</b>\n"
-            f"🗑 Отменено: <b>{result['cancelled']}</b>\n"
-            f"⏭ Пропущено: <b>{result['skipped']}</b>\n"
-            f"❌ Ошибок: <b>{result['failed']}</b>",
+            page(
+                "🧹 Очистка завершена",
+                "\n".join([
+                    row("Проверено коллекций", result["processed"]),
+                    row("Оставлено ордеров", result["kept"]),
+                    row("Найдено дублей", result["duplicates"]),
+                    row("Отменено", result["cancelled"]),
+                    row("Пропущено", result["skipped"]),
+                    row("Ошибок", result["failed"]),
+                ]),
+            ),
             parse_mode=ParseMode.HTML,
         )
     except Exception as e:
@@ -5877,6 +5945,61 @@ async def process_chosen_inline_result(result: ChosenInlineResult):
     )
 
 
+# ============================================================
+# UI-КНОПКИ ИЗ СТИЛЬНЫХ СООБЩЕНИЙ
+# ============================================================
+@dp.callback_query(F.data.startswith("ui:"))
+async def process_ui_button(callback: CallbackQuery):
+    """Быстрые действия: не меняют логику команд, только вызывают их."""
+    action = (callback.data or "").split(":", 1)[1]
+
+    if not callback.message:
+        await callback.answer("Открой сообщение в чате", show_alert=True)
+        return
+
+    if action == "auth_help":
+        session = get_current_session()
+        await callback.answer()
+        await callback.message.answer(
+            page(
+                "⌨️ Токен вручную",
+                "Отправь команду с токеном из MRKT:",
+                "<code>/auth ТВОЙ_AUTH_TOKEN</code>",
+                note="Mini App всё равно удобнее — токен сохранится один раз",
+            ),
+            parse_mode=ParseMode.HTML,
+            reply_markup=stacked(
+                button(
+                    "🔑 Подключить через Mini App",
+                    web_app_url=build_webapp_url(session),
+                ),
+                button("⬅️ Назад", callback_data="ui:back"),
+            ),
+        )
+        return
+
+    targets = {
+        "feed_on": cmd_feed_on,
+        "feed_off": cmd_feed_off,
+        "orders": cmd_start_orders_confirm,
+        "status": cmd_stats,
+        "profit": cmd_profit,
+        "settings": open_settings,
+        "mrkt": cmd_open_mrkt,
+        "back": cmd_back_to_main,
+        "cancel_orders": cmd_cancel_all_orders,
+        "cleanup": cmd_cleanup_orders,
+    }
+
+    target = targets.get(action)
+    if not target:
+        await callback.answer("Кнопка больше не активна", show_alert=True)
+        return
+
+    await callback.answer()
+    await target(callback.message)
+
+
 @dp.message()
 async def process_unhandled_message(message: Message):
     """
@@ -5897,16 +6020,22 @@ async def process_unhandled_message(message: Message):
         user_id,
     )
 
+    session = get_current_session()
+    markup = stacked(
+        button("🚀 Открыть Mini App", web_app_url=build_webapp_url(session)),
+        button("🏠 Главное меню", callback_data="ui:back"),
+    )
+
     if text.startswith("/"):
-        await message.answer(
-            "Не знаю такую команду.\n\n"
-            "Открой Mini App через кнопку бота или нажми /start."
-        )
+        body = "Не знаю такую команду. Открой панель или нажми /start."
     else:
-        await message.answer(
-            "Не понял сообщение. Открой Mini App через кнопку бота "
-            "или нажми /start."
-        )
+        body = "Не понял сообщение. Открой панель или нажми /start."
+
+    await message.answer(
+        page("🤔 Нужна подсказка?", body),
+        parse_mode=ParseMode.HTML,
+        reply_markup=markup,
+    )
 
 
 # ============================================================
