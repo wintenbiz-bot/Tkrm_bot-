@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -27,6 +28,30 @@ FLOOR_TOLERANCE_NANO = 100_000_000  # 0.1 TON
 logger = logging.getLogger(__name__)
 
 
+def normalize_discount(value) -> float | None:
+    """Возвращает корректный процент скидки или None для пустого/невалидного поля."""
+    if value is None:
+        return None
+    if isinstance(value, str) and not value.strip():
+        return None
+    try:
+        discount = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(discount) or discount < 0 or discount >= 100:
+        return None
+    return discount
+
+
+def normalize_discounts(values) -> list[float]:
+    """Отбрасывает пустые скидки — под них ордера НЕ создаются."""
+    return [
+        discount
+        for discount in (normalize_discount(value) for value in (values or []))
+        if discount is not None
+    ]
+
+
 def apply_discount(price_nano: int, discount_percent: float) -> int:
     """Уменьшает цену на заданный процент и округляет вниз до 0.01 TON."""
     if price_nano <= 0:
@@ -36,11 +61,17 @@ def apply_discount(price_nano: int, discount_percent: float) -> int:
     return (discounted_nano // PRICE_STEP_NANO) * PRICE_STEP_NANO
 
 
-def build_order_specs(floor_nano: int, discounts: list[float]) -> list[tuple[int, float]]:
-    """Цены ордеров от флора. Одинаковые проценты не создают дубли."""
+def build_order_specs(
+    floor_nano: int,
+    discounts: list[float | None] | None,
+) -> list[tuple[int, float]]:
+    """Цены ордеров от флора. Пустые скидки и дубли пропускаются."""
     specs: list[tuple[int, float]] = []
     seen_prices: set[int] = set()
-    for discount in discounts:
+    for raw_discount in discounts or []:
+        discount = normalize_discount(raw_discount)
+        if discount is None:
+            continue
         price = apply_discount(floor_nano, discount)
         if price <= 0 or price in seen_prices:
             continue
@@ -225,16 +256,23 @@ class OrdersManager:
         client: httpx.AsyncClient,
         collection: str,
         quantity: int = 5,
-        discounts: list[float] | None = None,
-        discount_1: float = 30.0,
-        discount_2: float = 50.0,
-        discount_3: float = 70.0,
-        discount_4: float = 90.0,
+        discounts: list[float | None] | None = None,
+        discount_1: float | None = 30.0,
+        discount_2: float | None = 50.0,
+        discount_3: float | None = 70.0,
+        discount_4: float | None = 90.0,
         *args,
         **kwargs
     ) -> tuple[bool, ...]:
         if discounts is None:
             discounts = [discount_1, discount_2, discount_3, discount_4]
+
+        discounts = normalize_discounts(discounts)
+        if not discounts:
+            logger.info(
+                "⏭️ ОРДЕРА НЕ СОЗДАЮТСЯ: все поля скидок пустые или невалидные."
+            )
+            return ()
 
         collection_floor = await self.get_collection_floor(client, collection)
 
@@ -272,8 +310,8 @@ class OrdersManager:
         client: httpx.AsyncClient,
         collection: str,
         quantity: int = 5,
-        discount_1: float = 30.0,
-        discount_2: float = 50.0,
+        discount_1: float | None = 30.0,
+        discount_2: float | None = 50.0,
         *args,
         **kwargs
     ) -> tuple[bool, bool]:
@@ -299,10 +337,10 @@ class OrdersManager:
         file_path: str = "orders_to_create.json",
         dry_run: bool = False,
         test_limit: int | None = None,
-        discount_1: float = 30.0,
-        discount_2: float = 50.0,
-        discount_3: float = 70.0,
-        discount_4: float = 90.0,
+        discount_1: float | None = 30.0,
+        discount_2: float | None = 50.0,
+        discount_3: float | None = 70.0,
+        discount_4: float | None = 90.0,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -335,7 +373,16 @@ class OrdersManager:
             orders = orders[:test_limit]
 
         result["total"] = len(orders)
-        discounts = [discount_1, discount_2, discount_3, discount_4]
+        discounts = normalize_discounts(
+            [discount_1, discount_2, discount_3, discount_4]
+        )
+        if not discounts:
+            logger.info(
+                "⏭️ ОРДЕРА НЕ СОЗДАЮТСЯ: все поля скидок пустые или невалидные."
+            )
+            result["skipped"] = len(orders)
+            return result
+
         mode = "🧪 TEST MODE" if dry_run else "🚀 LIVE MODE"
         logger.info(
             f"{mode}: обработка {len(orders)} коллекций "
@@ -628,10 +675,10 @@ class OrdersManager:
         file_path: str = "orders_to_create.json",
         floor_state_file: str = "floor_state.json",
         quantity: int = 5,
-        discount_1: float = 30.0,
-        discount_2: float = 50.0,
-        discount_3: float = 70.0,
-        discount_4: float = 90.0,
+        discount_1: float | None = 30.0,
+        discount_2: float | None = 50.0,
+        discount_3: float | None = 70.0,
+        discount_4: float | None = 90.0,
     ) -> dict:
         result = {
             "checked": 0,
@@ -640,6 +687,18 @@ class OrdersManager:
             "orders_created": 0,
             "errors": 0,
         }
+
+        # Пустые скидки = нечего переставлять. Важно НЕ отменять уже
+        # стоящие ордера, если пользователь просто очистил все поля.
+        discounts = normalize_discounts(
+            [discount_1, discount_2, discount_3, discount_4]
+        )
+        if not discounts:
+            logger.info(
+                "⏭️ АВТО-ОБНОВЛЕНИЕ ПРОПУЩЕНО: все поля скидок пустые или "
+                "невалидные. Существующие ордера не отменяются."
+            )
+            return result
 
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -711,7 +770,7 @@ class OrdersManager:
                     client=client,
                     collection=coll,
                     quantity=quantity,
-                    discounts=[discount_1, discount_2, discount_3, discount_4],
+                    discounts=discounts,
                 )
                 result["orders_created"] += sum(1 for ok in results if ok)
             except Exception as e:
@@ -745,10 +804,10 @@ class OrdersManager:
         test_limit: int | None = None,
         dry_run: bool = False,
         price_tolerance_percent: float = 3.0,
-        discount_1: float = 30.0,
-        discount_2: float = 50.0,
-        discount_3: float = 70.0,
-        discount_4: float = 90.0,
+        discount_1: float | None = 30.0,
+        discount_2: float | None = 50.0,
+        discount_3: float | None = 70.0,
+        discount_4: float | None = 90.0,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -782,7 +841,17 @@ class OrdersManager:
             orders = orders[:test_limit]
 
         result["total"] = len(orders)
-        discounts = [discount_1, discount_2, discount_3, discount_4]
+        discounts = normalize_discounts(
+            [discount_1, discount_2, discount_3, discount_4]
+        )
+        if not discounts:
+            logger.info(
+                "⏭️ СИНХРОНИЗАЦИЯ ПРОПУЩЕНА: все поля скидок пустые или "
+                "невалидные — ордера не создаются."
+            )
+            result["skipped"] = len(orders)
+            return result
+
         mode = "🧪 TEST MODE" if dry_run else "🚀 LIVE MODE"
         logger.info(
             f"{mode} SYNC: обработка {len(orders)} коллекций "

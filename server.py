@@ -422,6 +422,15 @@ async def api_session_orders(payload: dict = Body(...)):
             status_code=400,
         )
 
+    if not core.has_order_discounts(session.settings):
+        return {
+            "ok": True,
+            "started": False,
+            "no_orders": True,
+            "detail": "Все поля скидок пустые — ордера не ставятся",
+            **session_state(telegram_id),
+        }
+
     if not core.start_orders_sync_task(telegram_id):
         return JSONResponse(
             {"ok": False, "error": "already_running", "detail": "Уже выполняется"},

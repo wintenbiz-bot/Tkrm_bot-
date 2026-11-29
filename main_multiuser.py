@@ -1051,21 +1051,50 @@ async def disable_feed_monitoring(
     return session
 
 
+ORDER_DISCOUNT_KEYS = (
+    "order_discount_1", "order_discount_2",
+    "order_discount_3", "order_discount_4",
+)
+
+
+def has_order_discounts(settings: dict) -> bool:
+    """Есть ли хотя бы одна заполненная скидка для создания ордеров."""
+    for key in ORDER_DISCOUNT_KEYS:
+        value = (settings or {}).get(key)
+        if value is None or value == "":
+            continue
+        try:
+            discount = float(value)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= discount < 100:
+            return True
+    return False
+
+
 def apply_settings_dict(session: UserSession, data: dict) -> None:
     """Безопасное применение настроек из Mini App / API."""
     numeric_keys = {
         "max_multiplier", "offer_multiplier",
         "min_price", "max_price",
         "poll_interval", "auto_refresh_interval",
-        "order_discount_1", "order_discount_2",
-        "order_discount_3", "order_discount_4",
     }
+    order_keys = set(ORDER_DISCOUNT_KEYS)
 
     for key, value in (data or {}).items():
         if key not in session.settings:
             continue
 
-        if key in numeric_keys:
+        if key in order_keys:
+            # Пустая скидка = ордер не ставится. Не подставляем дефолт.
+            if value is None or (isinstance(value, str) and not value.strip()):
+                session.settings[key] = None
+                continue
+            try:
+                session.settings[key] = float(value)
+            except (TypeError, ValueError):
+                session.settings[key] = None
+        elif key in numeric_keys:
             try:
                 session.settings[key] = float(value)
             except (TypeError, ValueError):

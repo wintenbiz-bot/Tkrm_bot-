@@ -127,12 +127,16 @@
     }
     .btn.stop { background: rgba(255,95,109,.12); border-color: rgba(255,95,109,.25); color: var(--red); }
     .btn.ghost { background: rgba(255,255,255,.035); }
+    .btn.ghost:hover { background: rgba(255,255,255,.09); }
+    .btn.primary:hover { filter: brightness(1.06); }
 
     /* ---------- STATS ---------- */
-    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
     .stat {
+      min-width: 0;
       padding: 11px 8px; text-align: center;
-      border-radius: 15px; background: var(--card);
+      border-radius: 15px;
+      background: linear-gradient(160deg, rgba(255,255,255,.055), transparent), var(--card);
       border: 1px solid var(--border);
     }
     .stat-val { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
@@ -143,7 +147,7 @@
     /* ---------- TABS ---------- */
     .tabs {
       position: sticky; top: 0; z-index: 30;
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
       padding: 5px; margin-bottom: 14px;
       border-radius: 15px;
       background: rgba(17,20,27,.92);
@@ -154,13 +158,18 @@
     }
     .tab {
       appearance: none; border: 0; border-radius: 11px;
-      padding: 9px 2px; background: transparent;
+      min-width: 0; padding: 9px 2px; background: transparent;
       color: var(--hint); font-size: 11px; font-weight: 700;
-      cursor: pointer; transition: all .2s var(--ease);
+      cursor: pointer; transition: transform .18s var(--ease), background .2s var(--ease), color .2s var(--ease), box-shadow .2s var(--ease);
       display: flex; flex-direction: column; align-items: center; gap: 3px;
     }
+    .tab:active { transform: scale(.96); }
     .tab .ic { font-size: 15px; line-height: 1; }
-    .tab.active { color: var(--text); background: rgba(255,255,255,.09); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05); }
+    .tab.active {
+      color: #fff;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 8px 20px rgba(91,140,255,.28);
+    }
     .panel { display: none; animation: fade .24s var(--ease); }
     .panel.active { display: block; }
     @keyframes fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -171,10 +180,19 @@
     .group-hint { font-size: 10px; color: var(--hint); }
     .card {
       border-radius: var(--radius);
-      background: var(--card);
+      background: linear-gradient(160deg, rgba(255,255,255,.035), transparent), var(--card);
       border: 1px solid var(--border);
       box-shadow: var(--shadow);
       overflow: hidden;
+    }
+    .card-note {
+      padding: 13px 15px 0;
+      font-size: 10.5px; color: var(--hint); line-height: 1.45;
+    }
+    .card-note code, .modal code {
+      padding: 1px 5px; border-radius: 6px;
+      background: rgba(255,255,255,.08); color: var(--link);
+      font-size: .95em;
     }
     .row {
       display: flex; align-items: center; gap: 12px;
@@ -282,10 +300,13 @@
     }
     .overlay.show { opacity: 1; pointer-events: auto; }
     .modal {
-      width: 100%; max-width: 380px; padding: 20px;
-      border-radius: 22px; background: var(--secondary-bg);
-      border: 1px solid var(--border); box-shadow: var(--shadow);
+      width: 100%; max-width: 380px; padding: 22px;
+      border-radius: 24px;
+      background: linear-gradient(155deg, rgba(91,140,255,.12), transparent 55%), var(--secondary-bg);
+      border: 1px solid rgba(255,255,255,.12); box-shadow: var(--shadow);
+      animation: modalIn .24s var(--ease);
     }
+    @keyframes modalIn { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
     .modal h3 { margin: 0 0 8px; font-size: 16px; }
     .modal p { margin: 0 0 14px; font-size: 11.5px; color: var(--hint); line-height: 1.5; }
     .modal input {
@@ -299,7 +320,11 @@
     .foot { margin-top: 18px; text-align: center; font-size: 10px; color: var(--hint); }
 
     @media (max-width: 380px) {
-      .stats { grid-template-columns: repeat(2, 1fr); }
+      .stats { gap: 6px; }
+      .stat { padding: 9px 4px; }
+      .stat-val { font-size: 12px; }
+      .stat-label { font-size: 8px; }
+      .tab { font-size: 10px; padding: 8px 1px; }
       .fields { grid-template-columns: 1fr; }
       .hero-actions { grid-template-columns: 1fr; }
     }
@@ -426,8 +451,9 @@
     </div>
 
     <div class="group">
-      <div class="group-head"><span class="group-title">Ордера</span><span class="group-hint">% от флора</span></div>
+      <div class="group-head"><span class="group-title">Ордера</span><span class="group-hint" id="orderCount">4 из 4 активно</span></div>
       <div class="card">
+        <div class="card-note">Пустое поле — ордер не ставится. Оставь только нужные скидки.</div>
         <div class="fields">
           <div class="field"><label for="orderDiscount1">Ордер №1</label><input id="orderDiscount1" type="number" step="1" min="0" max="99" value="30"></div>
           <div class="field"><label for="orderDiscount2">Ордер №2</label><input id="orderDiscount2" type="number" step="1" min="0" max="99" value="50"></div>
@@ -492,7 +518,7 @@
 <div class="overlay" id="ordersOverlay">
   <div class="modal">
     <h3>Поставить ордера?</h3>
-    <p>Бот проверит все коллекции из конфига и создаст только недостающие ордера — по 4 цены на коллекцию. Скидки берутся из вкладки «Снайпер».</p>
+    <p>Бот проверит все коллекции из конфига и создаст только недостающие ордера. Скидки берутся из вкладки «Снайпер»: пустые поля пропускаются, ордера под них не ставятся.</p>
     <div class="modal-actions">
       <button class="btn ghost" id="cancelOrdersBtn" type="button">Отмена</button>
       <button class="btn primary" id="confirmOrdersBtn" type="button">Запустить</button>
@@ -579,6 +605,12 @@
     "auto_refresh_orders",
   ];
 
+  // Пустая скидка = ордер не ставится.
+  const ORDER_KEYS = [
+    "order_discount_1", "order_discount_2",
+    "order_discount_3", "order_discount_4",
+  ];
+
   const ID_BY_KEY = {
     auto_buy: "autoBuy", auto_offer: "autoOffer", notifications: "notifications",
     notifications_black_onyx: "notificationsBlackOnyx",
@@ -607,6 +639,8 @@
         node.checked = !!value;
         const chip = node.closest(".chip");
         if (chip) chip.classList.toggle("checked", node.checked);
+      } else if (ORDER_KEYS.includes(key)) {
+        node.value = (value === null || value === undefined || value === "") ? "" : value;
       } else if (value !== null && value !== undefined && value !== "") node.value = value;
     });
     refreshDashboard();
@@ -618,8 +652,13 @@
       const node = $(ID_BY_KEY[key]);
       if (BOOL_KEYS.includes(key)) out[key] = !!node.checked;
       else {
-        const num = parseFloat(node.value);
-        out[key] = Number.isFinite(num) ? num : DEFAULTS[key];
+        const raw = String(node.value || "").trim();
+        const num = parseFloat(raw);
+        if (ORDER_KEYS.includes(key)) {
+          out[key] = raw !== "" && Number.isFinite(num) ? num : null;
+        } else {
+          out[key] = Number.isFinite(num) ? num : DEFAULTS[key];
+        }
       }
     });
     return out;
@@ -635,6 +674,13 @@
     $("statPoll").textContent = (parseFloat($("pollInterval").value) || 1).toFixed(1) + "s";
     const mp = parseFloat($("maxMultiplier").value);
     $("multiplierValue").textContent = (Number.isFinite(mp) ? mp : 1.02).toFixed(2) + "x";
+    const activeOrders = ORDER_KEYS.filter((key) => {
+      const node = $(ID_BY_KEY[key]);
+      return node && node.value.trim() !== "" && Number.isFinite(parseFloat(node.value));
+    }).length;
+    $("orderCount").textContent = activeOrders
+      ? `${activeOrders} из 4 активно`
+      : "все пустые";
   }
 
   document.querySelectorAll("input").forEach((input) => {
@@ -781,12 +827,21 @@
   async function startOrders() {
     const btn = $("confirmOrdersBtn");
     const settings = collectSettings();
+    const activeOrders = ORDER_KEYS.filter(
+      (key) => settings[key] !== null && Number.isFinite(Number(settings[key]))
+    ).length;
+    if (!activeOrders) {
+      toast("Все скидки пустые — ордера не ставятся");
+      return;
+    }
 
     btn.disabled = true;
     btn.textContent = "⏳ Запускаю...";
     try {
       const result = await api("/api/session/orders", { settings });
-      if (result.orders_running) {
+      if (result.no_orders) {
+        toast(result.detail || "Все скидки пустые — ордера не ставятся");
+      } else if (result.orders_running) {
         toast("Установка ордеров уже выполняется");
       } else {
         toast("Ордера ставятся — это займёт несколько минут");
