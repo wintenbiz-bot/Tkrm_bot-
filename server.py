@@ -14,10 +14,12 @@ import hmac
 import json
 import logging
 import os
+import platform
 import re
 import time
 import urllib.parse
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 import httpx
 
@@ -48,6 +50,79 @@ MAX_INIT_DATA_AGE = 24 * 60 * 60
 ORDERS_FILE_NAME = "orders_to_create.json"
 ORDERS_PREVIEW_DEFAULT = 6
 ORDERS_PREVIEW_MAX = 20
+
+STARTED_AT = time.time()
+
+
+def get_commit_sha() -> str:
+    """Короткий commit SHA для проверки, что Render поднял нужную версию."""
+    for name in ("RENDER_GIT_COMMIT", "GITHUB_SHA", "COMMIT_SHA"):
+        value = os.getenv(name, "").strip()
+        if value:
+            return value[:40]
+
+    git_dir = os.path.join(BASE_DIR, ".git")
+    try:
+        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as f:
+            head = f.read().strip()
+
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            ref_path = os.path.join(git_dir, ref)
+            if os.path.exists(ref_path):
+                with open(ref_path, "r", encoding="utf-8") as f:
+                    return f.read().strip()[:40]
+
+            packed = os.path.join(git_dir, "packed-refs")
+            if os.path.exists(packed):
+                with open(packed, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if line.startswith("#") or not line.strip():
+                            continue
+                        sha, _, name = line.partition(" ")
+                        if name.strip() == ref:
+                            return sha.strip()[:40]
+        elif head:
+            return head[:40]
+    except Exception:
+        pass
+
+    return os.getenv("APP_VERSION", "").strip()[:40] or "unknown"
+
+
+APP_VERSION = os.getenv("APP_VERSION", "").strip() or get_commit_sha()
+
+
+class RuntimeState:
+    """Состояние процессов, которое нельзя получить из users.json."""
+
+    def __init__(self):
+        self.polling_task = None
+        self.polling_error = ""
+
+
+RUNTIME = RuntimeState()
+
+
+def runtime_snapshot() -> dict:
+    task = RUNTIME.polling_task
+    polling_alive = bool(task is not None and not task.done())
+
+    return {
+        "service": "tkrm",
+        "version": APP_VERSION,
+        "commit": get_commit_sha(),
+        "python": platform.python_version(),
+        "started_at": datetime.fromtimestamp(
+            STARTED_AT, tz=timezone.utc
+        ).isoformat(),
+        "uptime_seconds": int(time.time() - STARTED_AT),
+        "polling_alive": polling_alive,
+        "polling_error": RUNTIME.polling_error,
+        "commands_registered": bool(core.COMMANDS_REGISTERED),
+        "commands_error": core.COMMANDS_ERROR,
+        "webapp_url": core.WEBAPP_URL,
+    }
 
 
 # ============================================================
@@ -164,10 +239,26 @@ async def lifespan(app: FastAPI):
     polling_task = asyncio.create_task(
         core.dp.start_polling(core.bot),
     )
+    RUNTIME.polling_task = polling_task
+    RUNTIME.polling_error = ""
+
+    def _polling_done(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        try:
+            error = task.exception()
+        except asyncio.CancelledError:
+            return
+        if error is not None:
+            RUNTIME.polling_error = str(error)[:500]
+            logger.error("Polling task stopped: %s", error)
+
+    polling_task.add_done_callback(_polling_done)
 
     try:
         yield
     finally:
+        RUNTIME.polling_task = None
         polling_task.cancel()
         try:
             await polling_task
@@ -208,7 +299,42 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "service": "tkrm"}
+    """Liveness. Остаётся мягким, чтобы transient-ошибки не роняли сервис."""
+    return {
+        "ok": True,
+        "service": "tkrm",
+        "version": APP_VERSION,
+    }
+
+
+@app.get("/api/version")
+def version():
+    """ Быстрая проверка: какая сборка поднята и жив ли polling. """
+    snapshot = runtime_snapshot()
+    return {"ok": True, **snapshot}
+
+
+@app.get("/api/ready")
+def ready():
+    """Readiness для диагностики; health-check Render остаётся на /api/health."""
+    snapshot = runtime_snapshot()
+    is_ready = snapshot["polling_alive"] and snapshot["commands_registered"]
+
+    if not is_ready:
+        return JSONResponse(
+            {
+                "ok": False,
+                "ready": False,
+                "checks": {
+                    "polling": snapshot["polling_alive"],
+                    "commands": snapshot["commands_registered"],
+                },
+                **snapshot,
+            },
+            status_code=503,
+        )
+
+    return {"ok": True, "ready": True, "checks": {"polling": True, "commands": True}, **snapshot}
 
 
 @app.get("/api/config")

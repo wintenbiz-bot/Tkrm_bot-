@@ -1370,6 +1370,10 @@ main_reply_keyboard = ReplyKeyboardMarkup(
 # МЕНЮ КОМАНД TELEGRAM
 # ============================================================
 
+# Диагностика регистрации меню — читается /api/version и /api/ready.
+COMMANDS_REGISTERED = False
+COMMANDS_ERROR = ""
+
 BOT_COMMANDS = [
     BotCommand(command="start", description="🚀 Запуск и Mini App"),
     BotCommand(command="help", description="ℹ️ Все команды"),
@@ -1424,13 +1428,21 @@ HELP_TEXT = (
 )
 
 
-async def set_bot_commands() -> None:
+async def set_bot_commands() -> bool:
     """Регистрирует меню команд. Вызывается из polling и FastAPI lifespan."""
+    global COMMANDS_REGISTERED, COMMANDS_ERROR
+
     try:
         await bot.set_my_commands(BOT_COMMANDS)
+        COMMANDS_REGISTERED = True
+        COMMANDS_ERROR = ""
         logger.info(f"✅ Меню команд Telegram обновлено: {len(BOT_COMMANDS)}")
+        return True
     except Exception as e:
+        COMMANDS_REGISTERED = False
+        COMMANDS_ERROR = str(e)[:300]
         logger.warning(f"⚠️ Не удалось обновить меню команд Telegram: {e}")
+        return False
 
 
 # ============================================================

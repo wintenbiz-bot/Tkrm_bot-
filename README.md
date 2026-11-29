@@ -104,6 +104,13 @@ URL Apps Script привязывается отдельно каждому по�
 | `/test_orders`, `/test_sample` | Тестовые прогоны |
 | `/gift НОМЕР` или `#НОМЕР` | История подарка |
 
+Для проверки деплоя есть два read-only эндпоинта:
+
+- `GET /api/version` — commit SHA, uptime, версия Python, жив ли polling,
+  зарегистрированы ли команды;
+- `GET /api/ready` — то же, но возвращает `503`, если polling или меню команд
+  не запущены. Render по-прежнему использует мягкий `/api/health`.
+
 ### 7. GitHub + Render
 - `requirements.txt` — зависимости;
 - `render.yaml` — Web Service с постоянным диском и health-check;

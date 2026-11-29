@@ -32,6 +32,40 @@ class SessionApiTest(unittest.TestCase):
         self.session.orders_running = False
         self.session.orders_last_result = None
 
+    def test_version_endpoint_reports_build(self):
+        response = self.client.get("/api/version")
+        body = response.json()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["service"], "tkrm")
+        self.assertTrue(body["version"])
+        self.assertIn("uptime_seconds", body)
+        self.assertIn("commands_registered", body)
+
+    def test_ready_depends_on_polling_and_commands(self):
+        class FakeTask:
+            def done(self):
+                return False
+
+        old_task = server.RUNTIME.polling_task
+        old_commands = core.COMMANDS_REGISTERED
+        try:
+            server.RUNTIME.polling_task = None
+            core.COMMANDS_REGISTERED = False
+            response = self.client.get("/api/ready")
+            self.assertEqual(response.status_code, 503)
+            self.assertFalse(response.json()["checks"]["polling"])
+
+            server.RUNTIME.polling_task = FakeTask()
+            core.COMMANDS_REGISTERED = True
+            response = self.client.get("/api/ready")
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["ready"])
+        finally:
+            server.RUNTIME.polling_task = old_task
+            core.COMMANDS_REGISTERED = old_commands
+
     def test_orders_endpoint_starts_sync(self):
         called = []
 
