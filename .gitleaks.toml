@@ -1,0 +1,12 @@
+title = "TKRM bot secret scan"
+
+[extend]
+useDefault = true
+
+# Тестовые токены и примеры окружения намеренно содержат заглушки.
+[allowlist]
+paths = [
+  '''(^|/)tests/''',
+  '''(^|/)\.env\.example$''',
+  '''(^|/)README\.md$''',
+]

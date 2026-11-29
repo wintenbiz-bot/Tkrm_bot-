@@ -1,0 +1,63 @@
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: v8.28.0
+
+jobs:
+  tests:
+    name: Python tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Compile sources
+        run: >-
+          python -m py_compile
+          main_multiuser.py server.py orders_manager.py
+          profit_tracker.py sheets_sync.py
+          monochrome_data.py monochrome_guard.py
+          tests/*.py
+
+      - name: Run unit tests
+        run: python -X utf8 -m unittest discover -s tests -v
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          mkdir -p "$HOME/bin"
+          version_no_v="${GITLEAKS_VERSION#v}"
+          archive="gitleaks_${version_no_v}_linux_x64.tar.gz"
+          curl -sSfL \
+            "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/${archive}" \
+            | tar -xz -C "$HOME/bin" gitleaks
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+
+      # История с утекшими токенами не переписывалась: сканируем текущее
+      # дерево, чтобы старые коммиты не блокировали каждый пуш. Старые
+      # токены должны быть отозваны в MRKT/Telegram отдельно.
+      - name: Scan working tree for secrets
+        run: gitleaks detect --no-git --source . --config .gitleaks.toml --redact --verbose
