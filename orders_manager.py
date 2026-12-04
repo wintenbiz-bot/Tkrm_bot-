@@ -261,11 +261,18 @@ class OrdersManager:
         discount_2: float | None = 50.0,
         discount_3: float | None = 70.0,
         discount_4: float | None = 90.0,
+        discount_5: float | None = None,
+        discount_6: float | None = None,
+        discount_7: float | None = None,
+        discount_8: float | None = None,
         *args,
         **kwargs
     ) -> tuple[bool, ...]:
         if discounts is None:
-            discounts = [discount_1, discount_2, discount_3, discount_4]
+            discounts = [
+                discount_1, discount_2, discount_3, discount_4,
+                discount_5, discount_6, discount_7, discount_8,
+            ]
 
         discounts = normalize_discounts(discounts)
         if not discounts:
@@ -341,6 +348,10 @@ class OrdersManager:
         discount_2: float | None = 50.0,
         discount_3: float | None = 70.0,
         discount_4: float | None = 90.0,
+        discount_5: float | None = None,
+        discount_6: float | None = None,
+        discount_7: float | None = None,
+        discount_8: float | None = None,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -374,7 +385,10 @@ class OrdersManager:
 
         result["total"] = len(orders)
         discounts = normalize_discounts(
-            [discount_1, discount_2, discount_3, discount_4]
+            [
+                discount_1, discount_2, discount_3, discount_4,
+                discount_5, discount_6, discount_7, discount_8,
+            ]
         )
         if not discounts:
             logger.info(
@@ -679,6 +693,10 @@ class OrdersManager:
         discount_2: float | None = 50.0,
         discount_3: float | None = 70.0,
         discount_4: float | None = 90.0,
+        discount_5: float | None = None,
+        discount_6: float | None = None,
+        discount_7: float | None = None,
+        discount_8: float | None = None,
     ) -> dict:
         result = {
             "checked": 0,
@@ -691,7 +709,10 @@ class OrdersManager:
         # Пустые скидки = нечего переставлять. Важно НЕ отменять уже
         # стоящие ордера, если пользователь просто очистил все поля.
         discounts = normalize_discounts(
-            [discount_1, discount_2, discount_3, discount_4]
+            [
+                discount_1, discount_2, discount_3, discount_4,
+                discount_5, discount_6, discount_7, discount_8,
+            ]
         )
         if not discounts:
             logger.info(
@@ -808,6 +829,10 @@ class OrdersManager:
         discount_2: float | None = 50.0,
         discount_3: float | None = 70.0,
         discount_4: float | None = 90.0,
+        discount_5: float | None = None,
+        discount_6: float | None = None,
+        discount_7: float | None = None,
+        discount_8: float | None = None,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -842,7 +867,10 @@ class OrdersManager:
 
         result["total"] = len(orders)
         discounts = normalize_discounts(
-            [discount_1, discount_2, discount_3, discount_4]
+            [
+                discount_1, discount_2, discount_3, discount_4,
+                discount_5, discount_6, discount_7, discount_8,
+            ]
         )
         if not discounts:
             logger.info(

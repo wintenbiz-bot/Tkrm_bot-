@@ -125,6 +125,10 @@ class SessionApiTest(unittest.TestCase):
                     "order_discount_2": "",
                     "order_discount_3": "  ",
                     "order_discount_4": None,
+                    "order_discount_5": None,
+                    "order_discount_6": None,
+                    "order_discount_7": None,
+                    "order_discount_8": None,
                 },
             })
 
@@ -168,6 +172,10 @@ class SessionApiTest(unittest.TestCase):
                     "order_discount_2": 50,
                     "order_discount_3": 70,
                     "order_discount_4": 90,
+                    "order_discount_5": None,
+                    "order_discount_6": None,
+                    "order_discount_7": None,
+                    "order_discount_8": None,
                 },
             })
 
@@ -226,6 +234,10 @@ class SessionApiTest(unittest.TestCase):
                     "order_discount_2": 50,
                     "order_discount_3": 70,
                     "order_discount_4": 90,
+                    "order_discount_5": None,
+                    "order_discount_6": None,
+                    "order_discount_7": None,
+                    "order_discount_8": None,
                 },
             })
 
@@ -257,6 +269,10 @@ class SessionApiTest(unittest.TestCase):
                     "order_discount_2": "",
                     "order_discount_3": None,
                     "order_discount_4": None,
+                    "order_discount_5": None,
+                    "order_discount_6": None,
+                    "order_discount_7": None,
+                    "order_discount_8": None,
                 },
             })
 

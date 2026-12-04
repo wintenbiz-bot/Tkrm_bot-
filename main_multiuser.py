@@ -177,6 +177,10 @@ DEFAULT_SETTINGS = {
     "order_discount_2": 50.0,
     "order_discount_3": 70.0,
     "order_discount_4": 90.0,
+    "order_discount_5": 10.0,
+    "order_discount_6": 20.0,
+    "order_discount_7": 80.0,
+    "order_discount_8": 95.0,
     # Фильтры событий
     "notifications_black_onyx": True,
     "skip_lucky_buy": True,
@@ -1135,6 +1139,8 @@ async def disable_feed_monitoring(
 ORDER_DISCOUNT_KEYS = (
     "order_discount_1", "order_discount_2",
     "order_discount_3", "order_discount_4",
+    "order_discount_5", "order_discount_6",
+    "order_discount_7", "order_discount_8",
 )
 
 
@@ -1242,6 +1248,10 @@ async def order_refresh_loop(telegram_id: int):
                             discount_2=SETTINGS.get("order_discount_2", 50.0),
                             discount_3=SETTINGS.get("order_discount_3", 70.0),
                             discount_4=SETTINGS.get("order_discount_4", 90.0),
+                            discount_5=SETTINGS.get("order_discount_5", 10.0),
+                            discount_6=SETTINGS.get("order_discount_6", 20.0),
+                            discount_7=SETTINGS.get("order_discount_7", 80.0),
+                            discount_8=SETTINGS.get("order_discount_8", 95.0),
                         )
                         if result.get("changed", 0) > 0:
                             logger.info(
@@ -2175,7 +2185,7 @@ async def cmd_status(message: Message):
         f"⏱ Feed: <b>{feed_text}</b>",
         f"🚀 Ордера: <b>{'выполняются' if session.orders_running else 'свободны'}</b>",
         f"🔄 Автопроверка ордеров: <b>{describe_next_order_run(session)}</b>",
-        f"🎯 Скидок активно: <b>{discounts_active} из 4</b>",
+        f"🎯 Скидок активно: <b>{discounts_active} из {len(ORDER_DISCOUNT_KEYS)}</b>",
         f"📊 Таблица P&amp;L: "
         f"<b>{'привязана' if session.apps_script_url else 'не привязана'}</b>",
     ]
@@ -3240,7 +3250,7 @@ async def process_webapp_data(message: Message):
         if start_orders_sync_task(telegram_id):
             await message.answer(
                 "🚀 <b>Установка ордеров запущена из Mini App.</b>\n\n"
-                "Будут использованы 4 скидки из настроек.\n"
+                "Будут использованы 8 скидок из настроек.\n"
                 "Отчёт придёт в логи сервера.",
                 parse_mode=ParseMode.HTML,
             )
@@ -5918,6 +5928,10 @@ async def cmd_test_orders(message: Message):
                 discount_2=SETTINGS.get("order_discount_2", 50.0),
                 discount_3=SETTINGS.get("order_discount_3", 70.0),
                 discount_4=SETTINGS.get("order_discount_4", 90.0),
+                discount_5=SETTINGS.get("order_discount_5", 10.0),
+                discount_6=SETTINGS.get("order_discount_6", 20.0),
+                discount_7=SETTINGS.get("order_discount_7", 80.0),
+                discount_8=SETTINGS.get("order_discount_8", 95.0),
             )
 
         await msg.edit_text(
@@ -5969,6 +5983,10 @@ async def cmd_test_sample(message: Message):
                 discount_2=SETTINGS.get("order_discount_2", 50.0),
                 discount_3=SETTINGS.get("order_discount_3", 70.0),
                 discount_4=SETTINGS.get("order_discount_4", 90.0),
+                discount_5=SETTINGS.get("order_discount_5", 10.0),
+                discount_6=SETTINGS.get("order_discount_6", 20.0),
+                discount_7=SETTINGS.get("order_discount_7", 80.0),
+                discount_8=SETTINGS.get("order_discount_8", 95.0),
             )
 
         await msg.edit_text(
@@ -6148,6 +6166,10 @@ async def process_start_orders(callback: CallbackQuery):
                 discount_2=SETTINGS.get("order_discount_2", 50.0),
                 discount_3=SETTINGS.get("order_discount_3", 70.0),
                 discount_4=SETTINGS.get("order_discount_4", 90.0),
+                discount_5=SETTINGS.get("order_discount_5", 10.0),
+                discount_6=SETTINGS.get("order_discount_6", 20.0),
+                discount_7=SETTINGS.get("order_discount_7", 80.0),
+                discount_8=SETTINGS.get("order_discount_8", 95.0),
             )
 
         await msg.edit_text(
@@ -6205,6 +6227,10 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
                 discount_2=settings.get("order_discount_2", 50.0),
                 discount_3=settings.get("order_discount_3", 70.0),
                 discount_4=settings.get("order_discount_4", 90.0),
+                discount_5=settings.get("order_discount_5", 10.0),
+                discount_6=settings.get("order_discount_6", 20.0),
+                discount_7=settings.get("order_discount_7", 80.0),
+                discount_8=settings.get("order_discount_8", 95.0),
             )
         session.orders_last_result = {
             "ok": True,

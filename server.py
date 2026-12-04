@@ -736,7 +736,7 @@ async def api_session_orders_preview(payload: dict = Body(...)):
 
 @app.post("/api/session/orders")
 async def api_session_orders(payload: dict = Body(...)):
-    """Запускает массовую установку 4 ордеров для текущего пользователя."""
+    """Запускает массовую установку ордеров (до 8 на коллекцию) для текущего пользователя."""
     telegram_id = validate_init_data(payload.get("init_data"))
 
     limited = enforce_rate_limit(telegram_id, "orders")
