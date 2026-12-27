@@ -17,7 +17,7 @@ from html import escape as html_escape
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from profit_tracker import ProfitTracker
+from profit_tracker import ProfitTracker, parse_cashflow_event
 from sheets_sync import sync_trades_to_sheet
 from monochrome_data import (
     DEFAULT_MONOCHROME_FILE,
@@ -75,6 +75,14 @@ PNL_CACHE_FILE = (
     os.path.abspath(_env_pnl)
     if _env_pnl
     else os.path.join(BASE_DIR, "pnl_cache.json")
+)
+
+# Привязка Google Таблицы хранится отдельно от users.json:
+# ссылка закрепляется за профилем один раз и не сбрасывается,
+# даже если users.json перезаписан или загружен не целиком.
+SHEET_LINKS_FILE = os.path.join(
+    os.path.dirname(USERS_FILE),
+    "sheet_links.json",
 )
 
 # Необязательное шифрование users.json. Ключ задаётся только на стороне
@@ -609,6 +617,81 @@ def decrypt_token(stored: str) -> str:
         return ""
 
 
+def _read_json_mapping(path: str) -> dict:
+    """Безопасное чтение JSON-объекта; при любой ошибке возвращает {}."""
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception as e:
+        logger.warning("⚠️ Не удалось прочитать %s: %s", path, e)
+        return {}
+
+
+def _write_json_mapping_atomic(path: str, data: dict) -> None:
+    """Атомарная запись JSON-объекта, не теряющая данные при сбое."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def get_sheet_link(telegram_id: int) -> str:
+    """
+    Возвращает привязанный к профилю URL Google Таблицы.
+
+    Сначала смотрим отдельный реестр, затем старое поле в users.json
+    (обратная совместимость с уже привязанными ссылками).
+    """
+    key = str(int(telegram_id))
+    links = _read_json_mapping(SHEET_LINKS_FILE)
+    url = str(links.get(key) or "").strip()
+    if url:
+        return url
+
+    users = _read_json_mapping(USERS_FILE)
+    user_data = users.get(key)
+    if isinstance(user_data, dict):
+        return str(user_data.get("apps_script_url") or "").strip()
+    return ""
+
+
+def bind_sheet_link(telegram_id: int, url: str, force: bool = False) -> bool:
+    """
+    Разово закрепляет URL Google Таблицы за Telegram-профилем.
+
+    Возвращает False, если ссылка уже привязана (и force=False):
+    перезаписывать привязку случайным /sheet нельзя.
+    """
+    telegram_id = int(telegram_id)
+    url = str(url or "").strip()
+
+    existing = get_sheet_link(telegram_id)
+    if existing and not force:
+        return False
+
+    if not url:
+        raise ValueError("Пустой URL Google Таблицы")
+
+    links = _read_json_mapping(SHEET_LINKS_FILE)
+    links[str(telegram_id)] = url
+    _write_json_mapping_atomic(SHEET_LINKS_FILE, links)
+
+    session = USER_SESSIONS.get(telegram_id)
+    if session is not None:
+        session.apps_script_url = url
+
+    # Дублируем в users.json для совместимости, но save_users()
+    # не сможет стереть значение из отдельного реестра.
+    save_users()
+    return True
+
+
 def load_users():
     """Загружает пользователей из локального users.json."""
     if not os.path.exists(USERS_FILE):
@@ -646,8 +729,11 @@ def load_users():
                 auth_token=auth_token,
                 settings=settings,
             )
-            session.apps_script_url = str(
-                user_data.get("apps_script_url") or ""
+            # Привязка таблицы закреплена за профилем: отдельный реестр
+            # имеет приоритет над users.json и не даёт ссылке сброситься.
+            session.apps_script_url = (
+                get_sheet_link(int(user_id))
+                or str(user_data.get("apps_script_url") or "")
             )
 
             # Если окно мониторинга уже истекло — не воскрешаем его.
@@ -677,36 +763,34 @@ def load_users():
 
 def save_users():
     """Сохраняет токены и настройки всех пользователей."""
-    data = {}
+    # Не перезаписываем файл с пустого состояния: чужие записи и
+    # привязанные ссылки должны сохраняться, даже если сессия создана
+    # заново или users.json был обновлён извне.
+    data = _read_json_mapping(USERS_FILE)
+    links = _read_json_mapping(SHEET_LINKS_FILE)
 
     for user_id, session in USER_SESSIONS.items():
-        data[str(user_id)] = {
+        key = str(int(user_id))
+        previous = data.get(key)
+        previous = previous if isinstance(previous, dict) else {}
+
+        sheet_url = (
+            str(links.get(key) or "").strip()
+            or session.apps_script_url
+            or str(previous.get("apps_script_url") or "")
+        )
+        session.apps_script_url = sheet_url
+
+        data[key] = {
+            **previous,
             "auth_token": encrypt_token(session.auth_token),
-            "apps_script_url": session.apps_script_url,
+            "apps_script_url": sheet_url,
             "settings": session.settings,
             "feed_enabled_until": session.feed_enabled_until,
         }
 
-    tmp_file = f"{USERS_FILE}.tmp"
-
     try:
-        with open(
-            tmp_file,
-            "w",
-            encoding="utf-8",
-        ) as f:
-            json.dump(
-                data,
-                f,
-                ensure_ascii=False,
-                indent=2,
-            )
-
-        os.replace(
-            tmp_file,
-            USERS_FILE,
-        )
-
+        _write_json_mapping_atomic(USERS_FILE, data)
     except Exception as e:
         print(
             f"⚠️ Ошибка сохранения {USERS_FILE}: {e}"
@@ -724,6 +808,9 @@ def save_pnl_cache(telegram_id: int, monthly_stats: dict):
             month_key: {
                 "profit_ton": data.get("profit_nano", 0) / NANO_TON,
                 "sales_count": data.get("sales_count", 0),
+                "deposit_ton": data.get("deposit_nano", 0) / NANO_TON,
+                "withdraw_ton": data.get("withdraw_nano", 0) / NANO_TON,
+                "cashflow_count": data.get("cashflow_count", 0),
             }
             for month_key, data in monthly_stats.items()
         }
@@ -742,17 +829,48 @@ from collections import defaultdict
 
 def build_trades_for_sheet(raw_history: list) -> list:
     """
-    Превращает сырую историю MRKT в список сделок для Google Sheets.
+    Превращает сырую историю MRKT в список строк для Google Sheets.
 
     Логика:
     - группируем события по номеру подарка (gift.number)
     - по каждому подарку ищем первую покупку и первую продажу
     - если есть продажа → статус "Продано", иначе "Не Продано"
-    - возвращаем по одной строке на каждый подарок
+    - пополнения и снятия средств добавляем отдельными строками:
+      пополнение = поступление (sell_ton), снятие = расход (buy_ton),
+      чтобы итоговая прибыль в таблице сходилась с балансом
     """
     gifts = defaultdict(list)
+    cashflow_rows = []
 
     for item in raw_history:
+        if not isinstance(item, dict):
+            continue
+
+        # Пополнение / снятие средств (например type=withdraw, amount=-21000000000)
+        cashflow = parse_cashflow_event(item)
+        if cashflow is not None:
+            kind, amount_nano = cashflow
+            event_id = str(
+                item.get("historyId")
+                or item.get("withdrawalId")
+                or item.get("depositId")
+                or item.get("id")
+                or ""
+            )
+            label = "Пополнение" if kind == "deposit" else "Снятие средств"
+            title = f"{label} #{event_id[:8]}" if event_id else label
+            cashflow_rows.append({
+                "title": title,
+                "date": item.get("date"),
+                "buy_ton": amount_nano / NANO_TON if kind == "withdraw" else 0,
+                "sell_ton": amount_nano / NANO_TON if kind == "deposit" else 0,
+                "commission": 0,
+                "status": label,
+                "kind": kind,
+                "event_id": event_id,
+            })
+            continue
+
         gift = item.get("gift") or {}
 
         number = str(
@@ -846,7 +964,8 @@ def build_trades_for_sheet(raw_history: list) -> list:
                 "status": "Продано",
             })
 
-    return trades
+    cashflow_rows.sort(key=lambda r: str(r.get("date") or ""))
+    return trades + cashflow_rows
 
 def get_or_create_session(
     telegram_id: int,
@@ -861,6 +980,9 @@ def get_or_create_session(
         session = UserSession(
             telegram_id=telegram_id
         )
+        # Даже если load_users() не отработал, привязанная ссылка
+        # восстанавливается из постоянного реестра и не сбрасывается.
+        session.apps_script_url = get_sheet_link(telegram_id)
         USER_SESSIONS[telegram_id] = session
         save_users()
 
@@ -1494,6 +1616,7 @@ BOT_COMMANDS = [
     BotCommand(command="test_orders", description="🧪 Тест ордеров"),
     BotCommand(command="test_sample", description="🔍 Тест выборки (50)"),
     BotCommand(command="gift", description="🎁 История подарка"),
+    BotCommand(command="check_history", description="🔍 История всех подарков"),
     BotCommand(command="remove_token", description="🔐 Удалить токен"),
 ]
 
@@ -1524,7 +1647,8 @@ HELP_TEXT = (
     "<code>/test_orders</code>, <code>/test_sample</code> — тесты\n\n"
     "<b>Прочее</b>\n"
     "<code>/profit</code> — P&amp;L по месяцам\n"
-    "<code>/gift 384069</code> или <code>#384069</code> — история подарка\n\n"
+    "<code>/gift 384069</code> или <code>#384069</code> — история подарка\n"
+    "<code>/check_history [vault|listed|all]</code> — проверить историю всех подарков\n\n"
     "Кнопки «🚀 Запустить ордера» и «🗑 Снять все ордера» "
     "делают то же самое, что команды."
 )
@@ -2015,19 +2139,47 @@ async def get_balance_nano(
 # СТАТИСТИКА И ПРОФИЛЬ
 # ============================================================
 
-async def get_user_stats(
-    client: httpx.AsyncClient,
-) -> dict:
+def _extract_gift_list(data) -> list:
+    """Достаёт список подарков из разных вариантов ответа /api/v1/gifts."""
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for key in ("gifts", "items", "results", "giftItems"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+        nested = data.get("data")
+        if isinstance(nested, (list, dict)):
+            return _extract_gift_list(nested)
+    return []
 
-    balance_nano = await get_balance_nano(
-        client,
-        force=True,
-    )
 
-    inventory_count = 0
-    listings_count = 0
+def _is_listed_gift(gift: dict) -> bool:
+    """Определяет, выставлен ли подарок на продажу по полям объекта."""
+    for key in (
+        "isOnSale", "is_on_sale", "isListed", "is_listed",
+        "listed", "onSale", "on_sale",
+    ):
+        value = gift.get(key)
+        if value is not None:
+            return bool(value)
 
-    base_payload = {
+    status = str(
+        gift.get("status") or gift.get("saleStatus") or ""
+    ).strip().lower()
+    if status in ("onsale", "on_sale", "listed", "forsale", "for_sale", "active"):
+        return True
+    if status in (
+        "notlisted", "not_listed", "unlisted",
+        "invault", "in_vault", "vault", "sold",
+    ):
+        return False
+    return False
+
+
+def _base_gifts_payload() -> dict:
+    """Базовый запрос к /api/v1/gifts (подарки текущего профиля)."""
+    return {
         "count": 20,
         "cursor": "",
         "collectionNames": [],
@@ -2038,63 +2190,145 @@ async def get_user_stats(
         "lowToHigh": False,
     }
 
-    # --------------------------------------------------------
-    # INVENTORY
-    # --------------------------------------------------------
 
-    try:
-        payload_vault = {
-            **base_payload,
-            "isListed": False,
-        }
+async def _fetch_gifts_pages(
+    client: httpx.AsyncClient,
+    session,
+    payload: dict,
+    max_pages: int = 10,
+):
+    """
+    Забирает страницы /api/v1/gifts с пагинацией по cursor.
+    Возвращает (items, total, ok).
+    """
+    items = []
+    cursor = ""
+    seen_cursors = set()
+    total = None
+    ok = False
 
-        res = await client.post(
-            GIFTS_URL,
-            headers=HEADERS,
-            json=payload_vault,
-        )
-
-        if res.status_code == 200:
-            data = res.json()
-
-            inventory_count = data.get(
-                "total",
-                len(data.get("gifts", [])),
+    for _ in range(max_pages):
+        try:
+            res = await client.post(
+                GIFTS_URL,
+                headers=HEADERS,
+                json={**payload, "cursor": cursor},
             )
+        except Exception as e:
+            logger.warning(f"⚠️ Ошибка запроса /api/v1/gifts: {e}")
+            return items, total, ok
 
-    except Exception as e:
-        print(
-            f"⚠️ Ошибка получения инвентаря: {e}"
-        )
-
-    # --------------------------------------------------------
-    # LISTINGS
-    # --------------------------------------------------------
-
-    try:
-        payload_listed = {
-            **base_payload,
-            "isListed": True,
-        }
-
-        res = await client.post(
-            GIFTS_URL,
-            headers=HEADERS,
-            json=payload_listed,
-        )
-
-        if res.status_code == 200:
-            data = res.json()
-
-            listings_count = data.get(
-                "total",
-                len(data.get("gifts", [])),
+        if res.status_code != 200:
+            logger.warning(
+                f"⚠️ /api/v1/gifts HTTP {res.status_code}: "
+                f"{res.text[:200]}"
             )
+            if res.status_code in (401, 403):
+                session.mark_auth_expired(source="gifts")
+            return items, total, ok
 
-    except Exception as e:
-        print(
-            f"⚠️ Ошибка получения активных лотов: {e}"
+        try:
+            data = res.json()
+        except Exception as e:
+            logger.warning(f"⚠️ Ошибка разбора /api/v1/gifts: {e}")
+            return items, total, ok
+
+        ok = True
+        page_items = _extract_gift_list(data)
+        items.extend(page_items)
+
+        if isinstance(data, dict):
+            for key in ("total", "totalCount"):
+                try:
+                    total = int(data.get(key))
+                    break
+                except (TypeError, ValueError):
+                    pass
+            next_cursor = str(
+                data.get("cursor") or data.get("nextCursor") or ""
+            )
+        else:
+            next_cursor = ""
+
+        if not page_items or not next_cursor or next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    return items, total, ok
+
+
+async def get_user_stats(
+    client: httpx.AsyncClient,
+) -> dict:
+
+    session = get_current_session()
+
+    balance_nano = await get_balance_nano(
+        client,
+        force=True,
+    )
+
+    inventory_count = 0
+    listings_count = 0
+
+    base_payload = _base_gifts_payload()
+
+    async def _fetch_gifts(payload: dict, max_pages: int = 10):
+        return await _fetch_gifts_pages(client, session, payload, max_pages)
+
+    # --------------------------------------------------------
+    # INVENTORY и LISTINGS отдельными фильтрами
+    # --------------------------------------------------------
+
+    inv_items, inv_total, inv_ok = await _fetch_gifts({
+        **base_payload,
+        "isListed": False,
+    })
+    if inv_ok:
+        inv_count = max(inv_total or 0, len(inv_items))
+        inventory_count = inv_count
+
+    list_items, list_total, list_ok = await _fetch_gifts({
+        **base_payload,
+        "isListed": True,
+    })
+    if list_ok:
+        list_count = max(list_total or 0, len(list_items))
+        listings_count = list_count
+
+    # --------------------------------------------------------
+    # FALLBACK: фильтры не сработали / вернули нули / одинаковый список
+    # Забираем все подарки без фильтра и классифицируем по полям.
+    # --------------------------------------------------------
+
+    suspicious = (
+        not inv_ok
+        or not list_ok
+        or inventory_count == 0
+        or listings_count == 0
+        or inventory_count == listings_count
+    )
+
+    if suspicious:
+        all_items, all_total, all_ok = await _fetch_gifts(
+            base_payload,
+            max_pages=20,
         )
+        if all_ok and all_items:
+            fetched_total = max(all_total or 0, len(all_items))
+            listed_in_page = sum(
+                1 for gift in all_items if _is_listed_gift(gift)
+            )
+            if fetched_total <= len(all_items):
+                listings_count = listed_in_page
+                inventory_count = len(all_items) - listed_in_page
+            else:
+                # Выгрузили не всё: оцениваем хранилище по общему total.
+                listings_count = max(listings_count, listed_in_page)
+                inventory_count = max(
+                    inventory_count, fetched_total - listed_in_page
+                )
 
     return {
         "balance_nano": balance_nano,
@@ -2424,11 +2658,16 @@ async def cmd_feed_status(message: Message):
     await message.answer(text, parse_mode=ParseMode.HTML)
 
 
-@dp.message(F.text.startswith("/sheet "))
+@dp.message(F.text.regexp(r"^/sheet(?:\s|$)"))
 async def cmd_set_sheet(message: Message):
     session = get_current_session()
 
-    url = message.text.split(" ", 1)[1].strip()
+    parts = message.text.split(" ", 1)
+    url = parts[1].strip() if len(parts) > 1 else ""
+
+    if not url:
+        await cmd_sheet_status(message)
+        return
 
     if (
         not url.startswith("https://script.google.com/macros/s/")
@@ -2443,19 +2682,29 @@ async def cmd_set_sheet(message: Message):
         )
         return
 
-    session.apps_script_url = url
-    save_users()
+    # Ссылка привязывается один раз и закрепляется за профилем.
+    if not bind_sheet_link(session.telegram_id, url):
+        suffix = get_sheet_link(session.telegram_id)[-16:]
+        await message.answer(
+            "✅ Google Таблица уже привязана к этому профилю и не сбрасывается.\n"
+            f"URL: <code>...{suffix}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
 
     await message.answer(
-        "✅ URL Google Таблицы сохранён.\n"
+        "✅ URL Google Таблицы привязан к профилю и сохранён навсегда.\n"
         "Теперь при нажатии «📈 Прибыль (P&L)» "
-        "сделки будут дописываться автоматически."
+        "сделки и движения средств будут дописываться автоматически."
     )
 
 
 @dp.message(F.text.in_(["/sheet_status", "📊 Статус таблицы"]))
 async def cmd_sheet_status(message: Message):
     session = get_current_session()
+    session.apps_script_url = (
+        session.apps_script_url or get_sheet_link(session.telegram_id)
+    )
 
     if not session.apps_script_url:
         await message.answer(
@@ -3041,6 +3290,310 @@ async def handle_hash_number(message: Message):
     """Ловит сообщения вида #384069 (решётка + цифры)"""
     number = message.text.strip().lstrip("#")
     await _process_gift_history(message, number)
+
+
+# ============================================================
+# /CHECK_HISTORY — МАССОВАЯ ПРОВЕРКА ИСТОРИИ ПОДАРКОВ ПРОФИЛЯ
+# ============================================================
+
+GIFT_HISTORY_SCOPE_LABELS = {
+    "vault": "хранилище",
+    "listed": "выставленные на продажу",
+    "all": "всё (хранилище + продажа)",
+}
+
+GIFT_HISTORY_SCOPE_ALIASES = {
+    "vault": "vault", "inventory": "vault", "inv": "vault",
+    "хранилище": "vault", "непроданные": "vault", "1": "vault",
+    "listed": "listed", "sale": "listed", "sales": "listed",
+    "listings": "listed", "продажа": "listed", "продаже": "listed",
+    "на продаже": "listed", "проданные": "listed", "лоты": "listed",
+    "2": "listed",
+    "all": "all", "both": "all", "все": "all", "всё": "all",
+    "оба": "all", "3": "all",
+}
+
+
+def parse_gift_history_scope(text: str) -> str | None:
+    """Приводит аргумент команды к vault / listed / all."""
+    return GIFT_HISTORY_SCOPE_ALIASES.get(str(text or "").strip().lower())
+
+
+def make_gift_history_keyboard() -> InlineKeyboardMarkup:
+    """Клавиатура выбора группы подарков для проверки истории."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="📦 Хранилище",
+                callback_data="check_history:vault",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🏷 На продаже",
+                callback_data="check_history:listed",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="📦+🏷 Всё",
+                callback_data="check_history:all",
+            )
+        ],
+    ])
+
+
+async def fetch_profile_gift_numbers(
+    client: httpx.AsyncClient,
+    scope: str,
+) -> list[str]:
+    """
+    Собирает уникальные номера подарков профиля:
+    scope = vault (в хранилище), listed (на продаже), all (и то, и то).
+    """
+    session = get_current_session()
+    want_vault = scope in ("vault", "all")
+    want_listed = scope in ("listed", "all")
+
+    numbers = []
+    seen = set()
+
+    def _add(items: list):
+        for gift in items:
+            if not isinstance(gift, dict):
+                continue
+            num = str(
+                gift.get("number") or gift.get("giftNumber") or ""
+            ).strip().lstrip("#")
+            if num and num not in seen:
+                seen.add(num)
+                numbers.append(num)
+
+    collected = {}
+    for flag, key in ((False, "vault"), (True, "listed")):
+        if (flag is False and not want_vault) or (flag is True and not want_listed):
+            continue
+        items, total, ok = await _fetch_gifts_pages(
+            client,
+            session,
+            {**_base_gifts_payload(), "isListed": flag},
+        )
+        collected[key] = (items, total, ok)
+        if ok:
+            _add(items)
+
+    # Если фильтры не сработали / вернули пусто / проигнорировали isListed —
+    # берём все подарки без фильтра и классифицируем по полям объекта.
+    suspicious = any(not ok for _, _, ok in collected.values()) or not numbers
+    if scope == "all" and set(collected) == {"vault", "listed"}:
+        v_items, v_total, v_ok = collected["vault"]
+        l_items, l_total, l_ok = collected["listed"]
+        if (
+            v_ok and l_ok
+            and (v_total or 0) > 0 and (l_total or 0) > 0
+            and (v_total or 0) == (l_total or 0)
+        ):
+            suspicious = True
+
+    if suspicious:
+        all_items, all_total, all_ok = await _fetch_gifts_pages(
+            client,
+            session,
+            _base_gifts_payload(),
+            max_pages=20,
+        )
+        if all_ok and all_items:
+            fetched_total = max(all_total or 0, len(all_items))
+            numbers = []
+            seen = set()
+            if fetched_total <= len(all_items):
+                if want_vault:
+                    _add([g for g in all_items if not _is_listed_gift(g)])
+                if want_listed:
+                    _add([g for g in all_items if _is_listed_gift(g)])
+            else:
+                # Выгрузили не всё: проверим хотя бы полученные подарки.
+                _add(all_items)
+
+    return numbers
+
+
+async def check_gifts_history(
+    client: httpx.AsyncClient,
+    scope: str,
+) -> dict:
+    """
+    Проверяет историю каждого подарка выбранной группы тем же способом,
+    что и команда /gift <номер>.
+    """
+    numbers = await fetch_profile_gift_numbers(client, scope)
+    raw_history = await profit_tracker.fetch_all_history(client)
+
+    items = []
+    for number in numbers:
+        info = await profit_tracker.find_gift_by_number(
+            client,
+            number,
+            history=raw_history,
+        )
+        items.append(info)
+
+    return {
+        "scope": scope,
+        "total": len(items),
+        "found": sum(1 for i in items if i.get("events")),
+        "without_history": sum(1 for i in items if not i.get("events")),
+        "bought_count": sum(
+            1 for i in items if i.get("bought_ton") is not None
+        ),
+        "sold_count": sum(
+            1 for i in items if i.get("sold_ton") is not None
+        ),
+        "profit_ton": sum(
+            i["profit_ton"] for i in items
+            if i.get("profit_ton") is not None
+        ),
+        "items": items,
+    }
+
+
+def render_gift_history_check(result: dict, max_len: int = 3900) -> list[str]:
+    """Разбивает отчёт массовой проверки на сообщения <= max_len."""
+    scope = result.get("scope", "all")
+    label = GIFT_HISTORY_SCOPE_LABELS.get(scope, scope)
+    header = (
+        f"🔍 <b>Проверка истории подарков: {label}</b>\n\n"
+        f"📦 Подарков: <b>{result['total']}</b> | "
+        f"🧾 С историей: <b>{result['found']}</b> | "
+        f"⚠️ Без истории: <b>{result['without_history']}</b>\n"
+        f"🟢 С покупкой: {result['bought_count']} | "
+        f"🔴 С продажей: {result['sold_count']}\n"
+        f"💰 Прибыль по найденным: "
+        f"<code>{result['profit_ton']:+.2f} TON</code>\n"
+        "───────────────\n"
+    )
+
+    if not result["items"]:
+        return [header + "<i>Подарков в выбранной группе не найдено.</i>"]
+
+    chunks = []
+    current = header
+    for info in result["items"]:
+        number = str(info.get("number") or "").lstrip("#")
+        coll = html_escape(str(info.get("collection") or ""))[:40]
+        coll_part = f" | {coll}" if coll else ""
+        bought = info.get("bought_ton")
+        sold = info.get("sold_ton")
+
+        if bought is not None and sold is not None:
+            line = (
+                f"• <b>#{number}</b> | 🟢 {bought:.2f} → 🔴 {sold:.2f} | "
+                f"<code>{(info.get('profit_ton') or 0):+.2f} TON</code>"
+                f"{coll_part}\n"
+            )
+        elif bought is not None:
+            line = (
+                f"• <b>#{number}</b> | 🟢 {bought:.2f} | "
+                f"<i>продажа не найдена</i>{coll_part}\n"
+            )
+        elif info.get("events"):
+            line = (
+                f"• <b>#{number}</b> | <i>покупка не найдена</i> "
+                f"({len(info['events'])} соб.){coll_part}\n"
+            )
+        else:
+            line = f"• ⚠️ <b>#{number}</b> | <i>нет событий в истории</i>\n"
+
+        if len(current) + len(line) > max_len:
+            chunks.append(current)
+            current = "🔍 <b>Проверка истории (продолжение)</b>\n\n"
+        current += line
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+async def _run_gift_history_check(message: Message, scope: str):
+    session = get_current_session()
+    msg = await message.answer("🔄 Проверяю историю подарков...")
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            result = await check_gifts_history(client, scope)
+
+        log_user_action(
+            session,
+            action="🔍 Проверка истории подарков",
+            extra=(
+                f"scope={scope} | total={result['total']} | "
+                f"found={result['found']} | "
+                f"without_history={result['without_history']}"
+            ),
+        )
+
+        chunks = render_gift_history_check(result)
+        await msg.edit_text(chunks[0], parse_mode=ParseMode.HTML)
+        for chunk in chunks[1:]:
+            await message.answer(chunk, parse_mode=ParseMode.HTML)
+
+    except Exception as e:
+        logger.warning(
+            f"⚠️ [user {session.telegram_id}] Ошибка проверки истории: {e}"
+        )
+        await msg.edit_text(
+            "⚠️ Ошибка проверки истории: "
+            f"<code>{html_escape(str(e)[:300])}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+@dp.message(F.text.regexp(r"^/check_history(?:\s|$)"))
+async def cmd_check_history(message: Message):
+    """Проверка истории всех подарков: /check_history [vault|listed|all]."""
+    session = get_current_session()
+
+    if not session.auth_token:
+        await message.answer("🔐 Сначала привяжи AUTH_TOKEN через /auth.")
+        return
+
+    parts = message.text.split(maxsplit=1)
+    arg = parts[1].strip() if len(parts) > 1 else ""
+    scope = parse_gift_history_scope(arg)
+
+    if scope is None:
+        if arg:
+            await message.answer(
+                "❌ Непонятный параметр. Выбери группу подарков:",
+                reply_markup=make_gift_history_keyboard(),
+            )
+        else:
+            await message.answer(
+                "🔍 Что проверить на историю?",
+                reply_markup=make_gift_history_keyboard(),
+            )
+        return
+
+    await _run_gift_history_check(message, scope)
+
+
+@dp.callback_query(F.data.startswith("check_history:"))
+async def process_check_history_callback(callback: CallbackQuery):
+    session = get_current_session()
+    if not session.auth_token:
+        await callback.answer(
+            "Сначала привяжи AUTH_TOKEN через /auth.",
+            show_alert=True,
+        )
+        return
+
+    scope = callback.data.split(":", 1)[1]
+    if scope not in GIFT_HISTORY_SCOPE_LABELS:
+        await callback.answer("Неизвестный выбор", show_alert=True)
+        return
+
+    await callback.answer()
+    await _run_gift_history_check(callback.message, scope)
 
 
 # ============================================================
@@ -6414,31 +6967,56 @@ async def render_profit_view(months_data: dict, month_key: str) -> str:
     telegram_message_limit = 4096
     report_safety_margin = 200
     data = months_data.get(month_key, {})
-    profit_ton = data.get("profit_nano", 0) / 1_000_000_000
+    profit_ton = data.get("profit_nano", 0) / NANO_TON
     sales_count = data.get("sales_count", 0)
+    deposit_ton = data.get("deposit_nano", 0) / NANO_TON
+    withdraw_ton = data.get("withdraw_nano", 0) / NANO_TON
+    cashflow_count = data.get("cashflow_count", 0)
     details = data.get("details", [])
 
     text = (
         f"📈 <b>Отчёт по прибыли за {month_key}</b>\n\n"
         f"💵 <b>Чистая прибыль:</b> <code>{profit_ton:+.2f} TON</code>\n"
         f"🏷 <b>Продаж за месяц:</b> {sales_count} шт.\n"
+    )
+
+    if cashflow_count or deposit_ton or withdraw_ton:
+        text += (
+            f"⬇️ <b>Пополнения:</b> <code>{deposit_ton:+.2f} TON</code>\n"
+            f"⬆️ <b>Снятие средств:</b> <code>{withdraw_ton:.2f} TON</code>\n"
+            f"🔄 <b>Движений средств:</b> {cashflow_count} шт.\n"
+        )
+
+    text += (
         "───────────────\n"
-        "<b>Последние сделки:</b>\n"
+        "<b>Последние операции:</b>\n"
     )
 
     if not details:
-        text += "<i>Нет зафиксированных продаж за этот период.</i>\n"
+        text += "<i>Нет зафиксированных операций за этот период.</i>\n"
     else:
         for item in details[-50:]:
-            deal_text = (
-                f"• <b>{item['title']}</b>\n"
-                f"  Куплен: <code>{item['buy_ton']:.2f} TON</code> | "
-                f"Продан: <code>{item['sell_ton']:.2f} TON</code>\n"
-                f"  Прибыль: <b><code>{item['profit_ton']:+.2f} TON</code></b>\n"
-            )
+            if item.get("kind") in ("deposit", "withdraw"):
+                event_id = str(item.get("event_id") or "")[:8]
+                label = item.get("title") or (
+                    "Пополнение" if item["kind"] == "deposit" else "Снятие средств"
+                )
+                title = f"{label} #{event_id}" if event_id else label
+                deal_text = (
+                    f"• <b>{title}</b>\n"
+                    f"  Сумма: <b><code>{item.get('amount_ton', 0):+.2f} TON</code></b>"
+                    f" ({'пополнение' if item['kind'] == 'deposit' else 'снятие'})\n"
+                )
+            else:
+                deal_text = (
+                    f"• <b>{item['title']}</b>\n"
+                    f"  Куплен: <code>{item['buy_ton']:.2f} TON</code> | "
+                    f"Продан: <code>{item['sell_ton']:.2f} TON</code>\n"
+                    f"  Прибыль: <b><code>{item['profit_ton']:+.2f} TON</code></b>\n"
+                )
 
             if len(text) + len(deal_text) > telegram_message_limit - report_safety_margin:
-                text += "\n<i>Показаны не все сделки: отчёт слишком длинный.</i>\n"
+                text += "\n<i>Показаны не все операции: отчёт слишком длинный.</i>\n"
                 break
 
             text += deal_text
@@ -6490,6 +7068,9 @@ async def cmd_profit(message: Message):
     save_pnl_cache(session.telegram_id, monthly_stats)
 
     # ---- Отправка в Google Sheet (если URL привязан) ----
+    session.apps_script_url = (
+        session.apps_script_url or get_sheet_link(session.telegram_id)
+    )
     trades_for_sheet = build_trades_for_sheet(raw_history)
 
     if not session.apps_script_url:

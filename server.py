@@ -417,6 +417,9 @@ def get_pnl(telegram_id: str = Query(...)):
             "month": month,
             "profit_ton": user_data[month].get("profit_ton", 0),
             "sales_count": user_data[month].get("sales_count", 0),
+            "deposit_ton": user_data[month].get("deposit_ton", 0),
+            "withdraw_ton": user_data[month].get("withdraw_ton", 0),
+            "cashflow_count": user_data[month].get("cashflow_count", 0),
         }
         for month in sorted(user_data.keys())
     ]

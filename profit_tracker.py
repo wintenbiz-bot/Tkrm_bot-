@@ -9,6 +9,85 @@ from collections import defaultdict
 
 HISTORY_URL = "https://api.tgmrkt.io/api/v1/history"
 
+NANO_TON = 1_000_000_000
+
+# События истории MRKT, которые означают движение денег, а не сделку с подарком.
+# Пример снятия: {"type": "withdraw", "amount": -21000000000,
+#                 "status": "Completed", "historyId": "...", "withdrawalId": "..."}
+DEPOSIT_TYPES = {
+    "deposit", "deposit_ton", "deposit_tons", "ton_deposit",
+    "deposit_completed", "topup", "top_up", "top_up_ton",
+    "claim", "claim_transaction",
+}
+WITHDRAW_TYPES = {
+    "withdraw", "withdrawal", "withdraw_ton", "withdraw_tons",
+    "ton_withdraw", "withdraw_completed",
+}
+COMPLETED_STATUSES = {
+    "completed", "success", "succeeded", "done",
+}
+
+
+def parse_cashflow_event(item: dict) -> tuple[str, int] | None:
+    """
+    Распознаёт пополнение / снятие средств в истории MRKT.
+
+    Возвращает ("deposit" | "withdraw", сумма_в_nanoTON > 0) или None.
+    События с подарком (например withdraw подарка обратно в Telegram)
+    сюда не попадают.
+    """
+    if not isinstance(item, dict):
+        return None
+
+    gift = item.get("gift")
+    if isinstance(gift, dict) and gift:
+        return None
+
+    status = str(item.get("status") or "").strip().lower()
+    if status and status not in COMPLETED_STATUSES:
+        return None
+
+    event_type = str(item.get("type") or "").strip().lower()
+    if not event_type:
+        return None
+
+    if (
+        event_type in DEPOSIT_TYPES
+        or "deposit" in event_type
+        or "topup" in event_type
+        or "top_up" in event_type
+    ):
+        kind = "deposit"
+    elif event_type in WITHDRAW_TYPES or "withdraw" in event_type:
+        kind = "withdraw"
+    else:
+        return None
+
+    raw_amount = item.get("amount")
+    if raw_amount in (None, ""):
+        raw_amount = item.get("value")
+    try:
+        amount_nano = abs(int(raw_amount))
+    except (TypeError, ValueError):
+        return None
+
+    if amount_nano <= 0:
+        return None
+
+    return kind, amount_nano
+
+
+def month_key_from_date(raw_date) -> str:
+    """ISO-дата -> YYYY-MM, при ошибке 'Неизвестно'."""
+    if not raw_date:
+        return "Неизвестно"
+    try:
+        dt = datetime.fromisoformat(str(raw_date).replace("Z", "+00:00"))
+        return dt.strftime("%Y-%m")
+    except ValueError:
+        return "Неизвестно"
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # На Render все меняющиеся файлы кладём на постоянный диск.
@@ -108,6 +187,9 @@ class ProfitTracker:
             str(item.get("type") or ""),
             str(item.get("date") or ""),
             str(item.get("price") or item.get("amount") or ""),
+            str(item.get("historyId") or ""),
+            str(item.get("withdrawalId") or ""),
+            str(item.get("depositId") or ""),
             str(gift.get("id") or gift.get("receivedGiftId") or ""),
             str(gift.get("number") or gift.get("giftNumber") or ""),
             str(gift.get("collectionName") or gift.get("title") or ""),
@@ -449,6 +531,7 @@ class ProfitTracker:
         self,
         client: httpx.AsyncClient,
         number: str,
+        history: list | None = None,
     ) -> dict:
         """
         Ищет все события в истории MRKT, где gift.number == number.
@@ -479,7 +562,8 @@ class ProfitTracker:
         if not number:
             return {}
 
-        history = await self.fetch_all_history(client)
+        if history is None:
+            history = await self.fetch_all_history(client)
 
         events = []
         collection = ""
@@ -577,7 +661,14 @@ class ProfitTracker:
     def calculate_monthly_profit(self, history_items: list) -> dict:
         # Используем постоянный кэш + текущую историю
         purchases = dict(self.purchases_cache)
-        monthly_stats = defaultdict(lambda: {"profit_nano": 0, "sales_count": 0, "details": []})
+        monthly_stats = defaultdict(lambda: {
+            "profit_nano": 0,
+            "sales_count": 0,
+            "details": [],
+            "deposit_nano": 0,
+            "withdraw_nano": 0,
+            "cashflow_count": 0,
+        })
 
         # Сортируем транзакции от старых к новым
         sorted_items = sorted(
@@ -601,6 +692,36 @@ class ProfitTracker:
         }
 
         for item in sorted_items:
+            # Пополнения и снятия средств не являются сделками с подарком,
+            # но должны отражаться в P&L отдельной строкой и в итогах месяца.
+            cashflow = parse_cashflow_event(item)
+            if cashflow is not None:
+                kind, amount_nano = cashflow
+                month_key = month_key_from_date(item.get("date"))
+                if kind == "deposit":
+                    monthly_stats[month_key]["deposit_nano"] += amount_nano
+                else:
+                    monthly_stats[month_key]["withdraw_nano"] += amount_nano
+                monthly_stats[month_key]["cashflow_count"] += 1
+                monthly_stats[month_key]["details"].append({
+                    "title": "Пополнение" if kind == "deposit" else "Снятие средств",
+                    "kind": kind,
+                    "date": item.get("date"),
+                    "event_id": str(
+                        item.get("historyId")
+                        or item.get("withdrawalId")
+                        or item.get("depositId")
+                        or ""
+                    ),
+                    "amount_ton": amount_nano / NANO_TON,
+                    "buy_ton": amount_nano / NANO_TON if kind == "withdraw" else 0,
+                    "sell_ton": amount_nano / NANO_TON if kind == "deposit" else 0,
+                    "profit_ton": (
+                        amount_nano if kind == "deposit" else -amount_nano
+                    ) / NANO_TON,
+                })
+                continue
+
             event_type = str(item.get("type", "")).lower()
             gift = item.get("gift") or {}
 
@@ -653,6 +774,8 @@ class ProfitTracker:
                 num = gift.get("number") or gift.get("giftNumber") or ""
 
                 monthly_stats[month_key]["details"].append({
+                    "kind": "trade",
+                    "date": raw_date,
                     "title": f"{coll_name} #{num}".strip() if num else str(coll_name),
                     "buy_ton": buy_price_nano / 1_000_000_000,
                     "sell_ton": price_nano / 1_000_000_000,
