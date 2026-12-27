@@ -255,6 +255,7 @@ BASE_HEADERS = {
     "accept-language": "ru,en-US;q=0.9,en;q=0.8,uk;q=0.7",
     "content-type": "application/json",
     "origin": "https://cdn.tgmrkt.io",
+    "priority": "u=1, i",
     "referer": "https://cdn.tgmrkt.io/",
     "sec-ch-ua": '"Not=A?Brand";v="99", "Opera GX";v="135", "Chromium";v="151"',
     "sec-ch-ua-mobile": "?0",
@@ -262,6 +263,7 @@ BASE_HEADERS = {
     "sec-fetch-dest": "empty",
     "sec-fetch-mode": "cors",
     "sec-fetch-site": "same-site",
+    "sec-fetch-storage-access": "active",
     "user-agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -340,6 +342,9 @@ class UserSession:
 
         # Отправили ли пользователю уведомление о протухшем токене.
         self._auth_notified = False
+
+        # Последняя ошибка запроса /api/v1/gifts (для диагностики профиля).
+        self.last_gifts_error = None
 
         # -----------------------------------------------------
         # FEED: окно мониторинга (0 = выключено по умолчанию).
@@ -1198,6 +1203,7 @@ async def apply_auth_token(
     session._auth_fail_count = 0
     session._auth_notified = False
     session.last_mrkt_error = None
+    session.last_gifts_error = None
     session.orders_refresh_next_ts = 0.0
 
     save_users()
@@ -2178,17 +2184,45 @@ def _is_listed_gift(gift: dict) -> bool:
 
 
 def _base_gifts_payload() -> dict:
-    """Базовый запрос к /api/v1/gifts (подарки текущего профиля)."""
+    """
+    Базовый запрос к /api/v1/gifts (подарки текущего профиля).
+
+    Поля и значения повторяют запрос MRKT WebApp из DevTools:
+    isListed добавляется отдельно для фильтрации хранилища / продаж.
+    """
     return {
-        "count": 20,
-        "cursor": "",
-        "collectionNames": [],
-        "modelNames": [],
+        "availableForStaking": None,
         "backdropNames": [],
-        "symbolNames": [],
-        "ordering": "None",
+        "collectionNames": [],
+        "count": 20,
+        "craftable": None,
+        "cursor": "",
+        "forGame": None,
+        "giftType": None,
+        "isCrafted": None,
+        "isHot": None,
+        "isNew": None,
+        "isTransferable": None,
         "lowToHigh": False,
+        "luckyBuy": None,
+        "luckybuyCashback": None,
+        "maxPrice": None,
+        "minPrice": None,
+        "modelNames": [],
+        "number": None,
+        "ordering": "None",
+        "query": None,
+        "receiveMethod": None,
+        "removeSelfSales": None,
+        "symbolNames": [],
+        "tgCanBeCraftedFrom": None,
     }
+
+
+def _format_api_error(res) -> str:
+    """Короткая диагностика неудачного ответа MRKT."""
+    body = (getattr(res, "text", "") or "").strip()[:160]
+    return f"HTTP {res.status_code}" + (f": {body}" if body else " (пустой ответ)")
 
 
 async def _fetch_gifts_pages(
@@ -2199,13 +2233,14 @@ async def _fetch_gifts_pages(
 ):
     """
     Забирает страницы /api/v1/gifts с пагинацией по cursor.
-    Возвращает (items, total, ok).
+    Возвращает (items, total, ok, error), где error — текст ошибки MRKT.
     """
     items = []
     cursor = ""
     seen_cursors = set()
     total = None
     ok = False
+    error = None
 
     for _ in range(max_pages):
         try:
@@ -2215,25 +2250,35 @@ async def _fetch_gifts_pages(
                 json={**payload, "cursor": cursor},
             )
         except Exception as e:
-            logger.warning(f"⚠️ Ошибка запроса /api/v1/gifts: {e}")
-            return items, total, ok
+            error = str(e)[:160]
+            logger.warning(f"⚠️ Ошибка запроса /api/v1/gifts: {error}")
+            session.last_gifts_error = error
+            return items, total, ok, error
 
         if res.status_code != 200:
-            logger.warning(
-                f"⚠️ /api/v1/gifts HTTP {res.status_code}: "
-                f"{res.text[:200]}"
-            )
-            if res.status_code in (401, 403):
-                session.mark_auth_expired(source="gifts")
-            return items, total, ok
+            error = _format_api_error(res)
+            logger.warning(f"⚠️ /api/v1/gifts {error}")
+            session.last_gifts_error = error
+            if res.status_code in (401, 403, 404):
+                changed = session.mark_auth_expired(source="gifts")
+                if changed:
+                    asyncio.create_task(
+                        notify_auth_expired(session.telegram_id)
+                    )
+            return items, total, ok, error
 
         try:
             data = res.json()
         except Exception as e:
+            error = f"разбор ответа: {str(e)[:120]}"
             logger.warning(f"⚠️ Ошибка разбора /api/v1/gifts: {e}")
-            return items, total, ok
+            session.last_gifts_error = error
+            return items, total, ok, error
 
         ok = True
+        error = None
+        session.last_gifts_error = None
+        session.mark_auth_ok()
         page_items = _extract_gift_list(data)
         items.extend(page_items)
 
@@ -2255,7 +2300,7 @@ async def _fetch_gifts_pages(
         seen_cursors.add(next_cursor)
         cursor = next_cursor
 
-    return items, total, ok
+    return items, total, ok, error
 
 
 async def get_user_stats(
@@ -2277,22 +2322,26 @@ async def get_user_stats(
     async def _fetch_gifts(payload: dict, max_pages: int = 10):
         return await _fetch_gifts_pages(client, session, payload, max_pages)
 
+    last_gifts_error = None
+
     # --------------------------------------------------------
     # INVENTORY и LISTINGS отдельными фильтрами
     # --------------------------------------------------------
 
-    inv_items, inv_total, inv_ok = await _fetch_gifts({
+    inv_items, inv_total, inv_ok, inv_err = await _fetch_gifts({
         **base_payload,
         "isListed": False,
     })
+    last_gifts_error = inv_err
     if inv_ok:
         inv_count = max(inv_total or 0, len(inv_items))
         inventory_count = inv_count
 
-    list_items, list_total, list_ok = await _fetch_gifts({
+    list_items, list_total, list_ok, list_err = await _fetch_gifts({
         **base_payload,
         "isListed": True,
     })
+    last_gifts_error = last_gifts_error or list_err
     if list_ok:
         list_count = max(list_total or 0, len(list_items))
         listings_count = list_count
@@ -2310,8 +2359,9 @@ async def get_user_stats(
         or inventory_count == listings_count
     )
 
+    gifts_error = None
     if suspicious:
-        all_items, all_total, all_ok = await _fetch_gifts(
+        all_items, all_total, all_ok, all_err = await _fetch_gifts(
             base_payload,
             max_pages=20,
         )
@@ -2329,12 +2379,19 @@ async def get_user_stats(
                 inventory_count = max(
                     inventory_count, fetched_total - listed_in_page
                 )
+        gifts_error = None if all_ok else (all_err or last_gifts_error)
+    else:
+        gifts_error = (
+            None if (inv_ok and list_ok)
+            else (last_gifts_error or "MRKT не вернул подарки")
+        )
 
     return {
         "balance_nano": balance_nano,
         "balance": nano_to_ton(balance_nano),
         "inventory": inventory_count,
         "listings": listings_count,
+        "gifts_error": gifts_error,
     }
 
 
@@ -3059,7 +3116,7 @@ async def cmd_stats(message: Message):
         )
         return
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=30.0) as client:
         stats = await get_user_stats(client)
 
     # --- лог в консоль ---
@@ -3080,6 +3137,16 @@ async def cmd_stats(message: Message):
         f"📦 <b>В хранилище:</b> {stats['inventory']} шт.\n"
         f"🏷 <b>Выставлено на продажу:</b> {stats['listings']} шт."
     )
+
+    if stats.get("gifts_error"):
+        text += (
+            "\n\n⚠️ <b>MRKT не отдал подарки:</b> "
+            f"<code>{html_escape(str(stats['gifts_error'])[:180])}</code>\n"
+            "Токен мог протухнуть — обнови его: "
+            "<code>/auth СВЕЖИЙ_AUTH_TOKEN</code> "
+            "(скопируй из DevTools: Network → запрос "
+            "<code>gifts</code> → Headers → <code>authorization</code>)."
+        )
 
     # Пытаемся получить аватарку
     photo_file_id = None
@@ -3370,15 +3437,17 @@ async def fetch_profile_gift_numbers(
                 numbers.append(num)
 
     collected = {}
+    any_ok = False
     for flag, key in ((False, "vault"), (True, "listed")):
         if (flag is False and not want_vault) or (flag is True and not want_listed):
             continue
-        items, total, ok = await _fetch_gifts_pages(
+        items, total, ok, _err = await _fetch_gifts_pages(
             client,
             session,
             {**_base_gifts_payload(), "isListed": flag},
         )
         collected[key] = (items, total, ok)
+        any_ok = any_ok or ok
         if ok:
             _add(items)
 
@@ -3395,13 +3464,15 @@ async def fetch_profile_gift_numbers(
         ):
             suspicious = True
 
+    fallback_ok = False
     if suspicious:
-        all_items, all_total, all_ok = await _fetch_gifts_pages(
+        all_items, all_total, all_ok, _err = await _fetch_gifts_pages(
             client,
             session,
             _base_gifts_payload(),
             max_pages=20,
         )
+        fallback_ok = all_ok
         if all_ok and all_items:
             fetched_total = max(all_total or 0, len(all_items))
             numbers = []
@@ -3415,6 +3486,10 @@ async def fetch_profile_gift_numbers(
                 # Выгрузили не всё: проверим хотя бы полученные подарки.
                 _add(all_items)
 
+    if any_ok or fallback_ok:
+        session.last_gifts_error = None
+    # Иначе последняя ошибка MRKT остаётся в session.last_gifts_error.
+
     return numbers
 
 
@@ -3426,8 +3501,15 @@ async def check_gifts_history(
     Проверяет историю каждого подарка выбранной группы тем же способом,
     что и команда /gift <номер>.
     """
+    session = get_current_session()
     numbers = await fetch_profile_gift_numbers(client, scope)
+    gifts_error = getattr(session, "last_gifts_error", None)
+
     raw_history = await profit_tracker.fetch_all_history(client)
+    history_error = getattr(profit_tracker, "last_history_error", None)
+
+    if gifts_error and "HTTP 404" in gifts_error:
+        session.mark_auth_expired(source="gifts_check")
 
     items = []
     for number in numbers:
@@ -3437,6 +3519,12 @@ async def check_gifts_history(
             history=raw_history,
         )
         items.append(info)
+
+    errors = []
+    if gifts_error:
+        errors.append(f"Список подарков: {gifts_error}")
+    if history_error:
+        errors.append(f"История MRKT: {history_error}")
 
     return {
         "scope": scope,
@@ -3453,6 +3541,7 @@ async def check_gifts_history(
             i["profit_ton"] for i in items
             if i.get("profit_ton") is not None
         ),
+        "errors": errors,
         "items": items,
     }
 
@@ -3473,11 +3562,27 @@ def render_gift_history_check(result: dict, max_len: int = 3900) -> list[str]:
         "───────────────\n"
     )
 
-    if not result["items"]:
-        return [header + "<i>Подарков в выбранной группе не найдено.</i>"]
+    errors = result.get("errors") or []
+    if errors:
+        err_block = (
+            "❌ <b>MRKT не вернул данные:</b>\n"
+            + "\n".join(
+                "• <code>" + html_escape(str(e)[:180]) + "</code>"
+                for e in errors
+            )
+            + "\n\nОбнови токен: <code>/auth СВЕЖИЙ_AUTH_TOKEN</code> "
+            "(из DevTools → Network → запрос <code>gifts</code> → "
+            "Headers → <code>authorization</code>)."
+        )
+        if not result["items"]:
+            return [header + err_block]
+        current = header + err_block + "\n\n<i>Показаны данные из кэша:</i>\n"
+    else:
+        if not result["items"]:
+            return [header + "<i>Подарков в выбранной группе не найдено.</i>"]
+        current = header
 
     chunks = []
-    current = header
     for info in result["items"]:
         number = str(info.get("number") or "").lstrip("#")
         coll = html_escape(str(info.get("collection") or ""))[:40]
@@ -5300,16 +5405,16 @@ async def notify_auth_expired(telegram_id: int):
 
     text = (
         "🔒 <b>AUTH_TOKEN просрочен</b>\n\n"
-        "MRKT вернул <code>401 Unauthorized</code>.\n"
+        "MRKT перестал принимать токен (401 / 403 / 404). "
         "Снайпер и авто-ордера для твоего аккаунта "
         "<b>остановлены</b>.\n\n"
         "<b>Как починить:</b>\n"
-        "Открой Mini App и нажми «Обновить токен» — "
-        "бот получит свежий MRKT-токен "
-        "через официальный <code>/api/v1/auth</code> "
-        "без F12 и ручного копирования.\n\n"
-        "Резервный вариант: "
-        "<code>/auth НОВЫЙ_ТОКЕН</code>."
+        "Открой MRKT в браузере → F12 → Network → запрос "
+        "<code>gifts</code> → Headers → скопируй "
+        "<code>authorization</code> и отправь боту "
+        "<code>/auth НОВЫЙ_ТОКЕН</code>.\n\n"
+        "Токен MRKT живёт около 3 дней, поэтому его нужно "
+        "изредка обновлять вручную."
     )
 
     try:

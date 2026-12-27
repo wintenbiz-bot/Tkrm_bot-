@@ -130,6 +130,7 @@ class ProfitTracker:
         self.history_initialized: bool = False
         self.history_updated_ts: float = 0.0
         self.history_last_full_scan: str | None = None
+        self.last_history_error: str | None = None
         self._history_cache_path = self._make_history_cache_path()
         self._load_history_cache()
 
@@ -368,9 +369,13 @@ class ProfitTracker:
                 )
 
                 if res.status_code != 200:
+                    body = (res.text or "").strip()[:160]
+                    self.last_history_error = (
+                        f"HTTP {res.status_code}"
+                        + (f": {body}" if body else " (пустой ответ)")
+                    )
                     print(
-                        f"⚠️ История MRKT HTTP {res.status_code}: "
-                        f"{res.text[:200]}"
+                        f"⚠️ История MRKT {self.last_history_error}"
                     )
                     had_error = True
                     break
@@ -378,11 +383,13 @@ class ProfitTracker:
                 data = res.json()
 
             except Exception as e:
+                self.last_history_error = str(e)[:160]
                 print(f"⚠️ Ошибка запроса истории MRKT: {e}")
                 had_error = True
                 break
 
             ok = True
+            self.last_history_error = None
 
             if not isinstance(data, list) or not data:
                 break
