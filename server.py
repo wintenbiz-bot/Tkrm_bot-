@@ -480,7 +480,7 @@ async def api_session_auth(payload: dict = Body(...)):
                         json=auth_payload,
                     )
             else:
-                async with httpx.AsyncClient(timeout=15.0) as client:
+                async with core.MrktAsyncClient(timeout=15.0) as client:
                     response = await client.post(
                         core.AUTH_URL,
                         json=auth_payload,
@@ -680,7 +680,7 @@ async def api_session_orders_preview(payload: dict = Body(...)):
     session.ensure_services()
 
     preview = []
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with core.MrktAsyncClient(timeout=15.0) as client:
         for collection in collections:
             floor_nano = await session.orders_manager.get_collection_floor(
                 client, collection

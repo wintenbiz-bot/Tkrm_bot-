@@ -17,6 +17,7 @@ from html import escape as html_escape
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from mrkt_http import MrktAsyncClient, clear_csrf_cache
 from profit_tracker import ProfitTracker, parse_cashflow_event
 from sheets_sync import sync_trades_to_sheet
 from monochrome_data import (
@@ -1187,6 +1188,7 @@ async def apply_auth_token(
     await stop_user_polling(telegram_id)
     await stop_order_refresh_loop(telegram_id)
 
+    clear_csrf_cache(session.headers)
     session.auth_token = token
     session.orders_manager = None
     session.profit_tracker = None
@@ -1345,7 +1347,7 @@ async def order_refresh_loop(telegram_id: int):
             pool=10.0,
         )
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with MrktAsyncClient(timeout=timeout) as client:
             while True:
 
                 # Если токен мёртв — выходим
@@ -2483,7 +2485,7 @@ async def cmd_status(message: Message):
 
     if session.auth_token:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with MrktAsyncClient(timeout=10.0) as client:
                 balance_nano = await get_balance_nano(client)
             lines.append(f"💳 Баланс: <b>{format_ton(balance_nano)} TON</b>")
         except Exception as e:
@@ -2528,7 +2530,7 @@ async def cmd_orders_status(message: Message):
     mgr = session.orders_manager
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             all_orders, _cursor = await mgr.get_my_orders(client, count=100)
     except Exception as e:
         record_mrkt_error(session, e, "orders_status")
@@ -2902,7 +2904,7 @@ async def process_confirm_cancel_orders(callback: CallbackQuery):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             count = await orders_mgr.cancel_all_orders(client)
 
         await msg.edit_text(
@@ -2975,7 +2977,7 @@ async def cmd_cancel_collection_orders(message: Message):
         return
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             live = await session.orders_manager.get_orders_by_collection(
                 client, collection
             )
@@ -3043,7 +3045,7 @@ async def process_target_cancel(callback: CallbackQuery):
     was_running = session.orders_running
     session.orders_running = True
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             if item["kind"] == "order":
                 orders, _cursor = await session.orders_manager.get_my_orders(
                     client, count=100
@@ -3116,7 +3118,7 @@ async def cmd_stats(message: Message):
         )
         return
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with MrktAsyncClient(timeout=30.0) as client:
         stats = await get_user_stats(client)
 
     # --- лог в консоль ---
@@ -3195,7 +3197,7 @@ async def _process_gift_history(message: Message, number: str):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with MrktAsyncClient(timeout=30.0) as client:
             # 1. Получаем P&L через штатный метод трекера
             info = await profit_tracker.find_gift_by_number(client, number)
 
@@ -3624,7 +3626,7 @@ async def _run_gift_history_check(message: Message, scope: str):
     msg = await message.answer("🔄 Проверяю историю подарков...")
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with MrktAsyncClient(timeout=30.0) as client:
             result = await check_gifts_history(client, scope)
 
         log_user_action(
@@ -6038,7 +6040,7 @@ async def process_manual_buy(callback: CallbackQuery):
             pool=10.0,
         )
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with MrktAsyncClient(timeout=timeout) as client:
             # 1. Свежие детали: лот мог быть продан, снят
             #    или перевыставлен с новым ID/ценой.
             details = await fetch_gift_details(client, gift_uuid)
@@ -6356,7 +6358,7 @@ async def poll_feed_loop(telegram_id: int):
             max_keepalive_connections=40,
         )
 
-        async with httpx.AsyncClient(
+        async with MrktAsyncClient(
             timeout=timeout,
             limits=limits,
         ) as client:
@@ -6576,7 +6578,7 @@ async def cmd_test_orders(message: Message):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             result = await orders_mgr.process_orders_file(
                 client=client,
                 file_path="orders_to_create.json",
@@ -6631,7 +6633,7 @@ async def cmd_test_sample(message: Message):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             result = await orders_mgr.sync_orders_file(
                 client=client,
                 file_path="orders_to_create.json",
@@ -6680,7 +6682,7 @@ async def cmd_cancel_one_order_test(message: Message):
         return
     # --- /блокировка ордеров ---
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with MrktAsyncClient(timeout=15.0) as client:
         orders = await orders_mgr.get_my_orders(client, count=1)
         
         if not orders:
@@ -6731,7 +6733,7 @@ async def process_cancel_one_callback(callback: CallbackQuery):
     
     msg = await callback.message.edit_text("⏳ Отправка запроса на отмену...")
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with MrktAsyncClient(timeout=15.0) as client:
         ok = await orders_mgr.cancel_order(client, order_id)
 
     if ok:
@@ -6815,7 +6817,7 @@ async def process_start_orders(callback: CallbackQuery):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             result = await orders_mgr.sync_orders_file(
                 client=client,
                 file_path="orders_to_create.json",
@@ -6876,7 +6878,7 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
 
     try:
         settings = session.settings
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             result = await orders_mgr.sync_orders_file(
                 client=client,
                 file_path="orders_to_create.json",
@@ -7013,7 +7015,7 @@ async def process_cleanup_orders(callback: CallbackQuery):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with MrktAsyncClient(timeout=15.0) as client:
             result = await orders_mgr.cleanup_duplicate_orders(
                 client=client,
                 file_path="orders_to_create.json",
@@ -7139,7 +7141,7 @@ async def cmd_profit(message: Message):
 
     msg = await message.answer("🔄 Загрузка и расчёт истории MRKT...")
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with MrktAsyncClient(timeout=15.0) as client:
         raw_history = await profit_tracker.fetch_all_history(client)
         monthly_stats = profit_tracker.calculate_monthly_profit(raw_history)
 
@@ -7253,7 +7255,7 @@ async def process_profit_pagination(callback: CallbackQuery):
     )
     # --- /лог ---
     
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with MrktAsyncClient(timeout=15.0) as client:
         raw_history = await profit_tracker.fetch_all_history(client)
         monthly_stats = profit_tracker.calculate_monthly_profit(raw_history)
 
