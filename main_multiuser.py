@@ -1624,7 +1624,7 @@ BOT_COMMANDS = [
     BotCommand(command="test_orders", description="🧪 Тест ордеров"),
     BotCommand(command="test_sample", description="🔍 Тест выборки (50)"),
     BotCommand(command="gift", description="🎁 История подарка"),
-    BotCommand(command="check_history", description="🔍 История всех подарков"),
+    BotCommand(command="check_history", description="🔍 История всех подарков (#vault/#listed/#all)"),
     BotCommand(command="remove_token", description="🔐 Удалить токен"),
 ]
 
@@ -1656,7 +1656,8 @@ HELP_TEXT = (
     "<b>Прочее</b>\n"
     "<code>/profit</code> — P&amp;L по месяцам\n"
     "<code>/gift 384069</code> или <code>#384069</code> — история подарка\n"
-    "<code>/check_history [vault|listed|all]</code> — проверить историю всех подарков\n\n"
+    "<code>#vault</code>, <code>#listed</code>, <code>#all</code> — проверить историю всех подарков\n"
+    "(или <code>/check_history [vault|listed|all]</code>)\n\n"
     "Кнопки «🚀 Запустить ордера» и «🗑 Снять все ордера» "
     "делают то же самое, что команды."
 )
@@ -3653,6 +3654,38 @@ async def _run_gift_history_check(message: Message, scope: str):
             f"<code>{html_escape(str(e)[:300])}</code>",
             parse_mode=ParseMode.HTML,
         )
+
+
+SHORT_HISTORY_COMMANDS = {
+    "#vault": "vault",
+    "#listed": "listed",
+    "#all": "all",
+}
+
+
+def parse_short_history_command(text: str) -> str | None:
+    """Короткие команды #vault / #listed / #all → scope проверки истории."""
+    return SHORT_HISTORY_COMMANDS.get((text or "").strip().lower())
+
+
+@dp.message(F.text.regexp(r"^#(?:vault|listed|all)(?:\s|$)", flags=re.IGNORECASE))
+async def cmd_short_check_history(message: Message):
+    """Короткий вызов массовой проверки истории: #vault, #listed, #all."""
+    session = get_current_session()
+
+    if not session.auth_token:
+        await message.answer("🔐 Сначала привяжи AUTH_TOKEN через /auth.")
+        return
+
+    scope = parse_short_history_command(message.text)
+    if scope is None:
+        await message.answer(
+            "❌ Непонятная команда. Выбери группу подарков:",
+            reply_markup=make_gift_history_keyboard(),
+        )
+        return
+
+    await _run_gift_history_check(message, scope)
 
 
 @dp.message(F.text.regexp(r"^/check_history(?:\s|$)"))

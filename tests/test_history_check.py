@@ -121,6 +121,26 @@ class GiftHistoryCheckTest(unittest.TestCase):
             "check_history:all",
         ])
 
+    def test_short_history_commands(self):
+        self.assertEqual(core.parse_short_history_command("#vault"), "vault")
+        self.assertEqual(core.parse_short_history_command("#LISTED"), "listed")
+        self.assertEqual(core.parse_short_history_command(" #all "), "all")
+        self.assertIsNone(core.parse_short_history_command("#384069"))
+        self.assertIsNone(core.parse_short_history_command("#both"))
+
+        handler = next(
+            h for h in core.dp.message.handlers
+            if h.callback.__name__ == "cmd_short_check_history"
+        )
+        check_filter = handler.filters[0].callback
+        for text in ("#vault", "#listed", "#all", "#ALL", "#vault "):
+            msg = type("Msg", (), {"text": text})()
+            self.assertTrue(check_filter(msg), text)
+            self.assertIsNotNone(core.parse_short_history_command(text))
+        for text in ("#384069", "#all_extra", "/all", "#all:foo"):
+            msg = type("Msg", (), {"text": text})()
+            self.assertFalse(check_filter(msg), text)
+
     def test_fetch_profile_gift_numbers_scopes(self):
         client = FakeClient(gifts_handler, HISTORY)
         self.assertEqual(

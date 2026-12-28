@@ -1,0 +1,226 @@
+// ============================================================
+// MRKT Trade Sync — приёмник сделок от Telegram-бота (7 колонок A-G)
+// Поддерживает сделки с подарками, а также пополнения и снятия средств.
+// ============================================================
+
+const SHEET_NAME = 'История сделок';
+const HEADER_ROWS = 3;         // шапка в строках 1-3, данные с 4-й
+const SECRET_KEY = '';         // если используешь ключ защиты
+
+const CASHFLOW_STATUSES = ['пополнение', 'снятие средств'];
+
+function doPost(e) {
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonResponse({ success: false, error: 'empty_body' });
+    }
+
+    const body = JSON.parse(e.postData.contents);
+
+    if (SECRET_KEY && body.secret !== SECRET_KEY) {
+      return jsonResponse({ success: false, error: 'invalid_secret' });
+    }
+
+    const incoming = body.trades || [];
+    if (!Array.isArray(incoming) || incoming.length === 0) {
+      return jsonResponse({ success: true, added: 0, updated: 0, skipped: 0 });
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName(SHEET_NAME);
+
+    if (!sheet) {
+      return jsonResponse({ success: false, error: 'sheet_not_found' });
+    }
+
+    // ---------------------------------------------------------
+    // 1. Читаем существующие строки и строим карту ключей
+    // ---------------------------------------------------------
+    const lastRow = sheet.getLastRow();
+    const existingMap = {};
+
+    if (lastRow > HEADER_ROWS) {
+      const values = sheet
+        .getRange(HEADER_ROWS + 1, 1, lastRow - HEADER_ROWS, 7)
+        .getValues();
+
+      for (let i = 0; i < values.length; i++) {
+        const row = values[i];
+        const title = String(row[1] || '').trim();
+        const dateVal = row[2];
+
+        if (!title || dateVal === null || dateVal === undefined) continue;
+
+        const d = (dateVal && typeof dateVal.getTime === 'function')
+          ? dateVal
+          : new Date(dateVal);
+        if (isNaN(d.getTime())) continue;
+
+        const status = String(row[6] || '').trim();
+        const key = makeKey(title, status);
+
+        existingMap[key] = {
+          title: title,
+          date: d,
+          buy_ton: Number(row[3] || 0),     // D Покупка
+          sell_ton: Number(row[4] || 0),    // E Продажа
+          status: status,                   // G Статус
+        };
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 2. Обновляем существующие или добавляем новые записи
+    // ---------------------------------------------------------
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (let k = 0; k < incoming.length; k++) {
+      const t = incoming[k];
+      const title = String(t.title || '').trim();
+      const dateStr = String(t.date || '').trim();
+
+      if (!title || !dateStr) {
+        skipped++;
+        continue;
+      }
+
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) {
+        skipped++;
+        continue;
+      }
+
+      const buy_ton = Number(
+        t.buy_ton !== undefined ? t.buy_ton : (t.buy || 0)
+      );
+      const sell_ton = Number(
+        t.sell_ton !== undefined ? t.sell_ton : (t.sell || 0)
+      );
+      const cashflowStatus = cashflowStatusOf(t);
+      const key = makeKey(title, cashflowStatus || String(t.status || ''));
+
+      if (existingMap[key]) {
+        // Запись уже есть. Обновляем, если бот прислал сумму.
+        const existing = existingMap[key];
+
+        if (sell_ton > 0 || buy_ton > 0) {
+          existing.date = d;
+          if (buy_ton > 0) existing.buy_ton = buy_ton;
+          if (sell_ton > 0) existing.sell_ton = sell_ton;
+          if (cashflowStatus) existing.status = cashflowStatus;
+          updated++;
+        } else {
+          skipped++;
+        }
+      } else {
+        existingMap[key] = {
+          title: title,
+          date: d,
+          buy_ton: buy_ton,
+          sell_ton: sell_ton,
+          status: cashflowStatus || '',
+        };
+        added++;
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 3. Формируем массив для записи
+    // ---------------------------------------------------------
+    const allRows = Object.values(existingMap);
+
+    // Сортировка по дате (старые сверху)
+    allRows.sort(function (a, b) { return a.date - b.date; });
+
+    const totalRows = allRows.length;
+    const output = [];
+
+    for (let i = 0; i < totalRows; i++) {
+      const r = allRows[i];
+      const rowNum = HEADER_ROWS + 1 + i;
+
+      const rawSell = r.sell_ton;
+      const rawBuy = r.buy_ton;
+
+      const numericSell = parseFloat(String(rawSell).replace(',', '.'));
+      const isSold = !isNaN(numericSell) && numericSell > 0;
+      const status = r.status || (isSold ? 'Продано' : 'Не Продано');
+
+      output.push([
+        i + 1,                             // A №
+        r.title,                           // B Предмет
+        r.date,                            // C Дата
+        rawBuy,                            // D Покупка, GRAM
+        rawSell,                           // E Продажа, GRAM
+        profitFormula(rowNum, status),     // F Прибыль, GRAM
+        status,                            // G Статус
+      ]);
+    }
+
+    // Очищаем старый хвост
+    const cleanupStart = HEADER_ROWS + 1 + totalRows;
+    const cleanupCount = Math.max(0, lastRow - (HEADER_ROWS + totalRows));
+
+    if (totalRows > 0) {
+      sheet
+        .getRange(HEADER_ROWS + 1, 1, totalRows, 7)
+        .setValues(output);
+    }
+
+    if (cleanupCount > 0) {
+      sheet
+        .getRange(cleanupStart, 1, cleanupCount, 7)
+        .clearContent();
+    }
+
+    return jsonResponse({
+      success: true,
+      added: added,
+      updated: updated,
+      skipped: skipped,
+      total: totalRows,
+    });
+
+  } catch (err) {
+    return jsonResponse({ success: false, error: String(err) });
+  }
+}
+
+// Пополнение и снятие средств различаем по статусу из бота.
+function cashflowStatusOf(t) {
+  const status = String(t.status || '').trim();
+  const statusLower = status.toLowerCase();
+  if (CASHFLOW_STATUSES.indexOf(statusLower) !== -1) {
+    return status;
+  }
+  const kind = String(t.kind || '').trim().toLowerCase();
+  if (kind === 'deposit') return 'Пополнение';
+  if (kind === 'withdraw') return 'Снятие средств';
+  return '';
+}
+
+// Ключ дедупликации: для cashflow учитываем статус, чтобы строки
+// «Пополнение #...» и «Снятие средств #...» не перетирали друг друга.
+function makeKey(title, status) {
+  const statusLower = String(status || '').trim().toLowerCase();
+  const titleKey = String(title || '').trim().toLowerCase();
+  if (CASHFLOW_STATUSES.indexOf(statusLower) !== -1) {
+    return 'cashflow:' + statusLower + ':' + titleKey;
+  }
+  return 'title:' + titleKey;
+}
+
+// Пополнение = доход (+E), снятие = расход (-D), подарки — как раньше.
+function profitFormula(rowNum, status) {
+  if (status === 'Пополнение') return '=E' + rowNum;
+  if (status === 'Снятие средств') return '=-D' + rowNum;
+  return '=IF(E' + rowNum + '>0; E' + rowNum + '-D' + rowNum + '; 0)';
+}
+
+function jsonResponse(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}

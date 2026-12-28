@@ -37,6 +37,7 @@ class CommandsTest(unittest.TestCase):
             "/settings", "/stats", "/profit", "/start_orders",
             "/cancel_orders", "/cancel_order ID",
             "/cancel_collection Название", "/cleanup_orders", "/gift",
+            "#vault", "#listed", "#all",
         ):
             self.assertIn(command, core.HELP_TEXT)
 
