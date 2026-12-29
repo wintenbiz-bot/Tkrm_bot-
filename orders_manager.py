@@ -405,6 +405,11 @@ class OrdersManager:
         )
 
         for index, item in enumerate(orders, 1):
+            if _stop_requested():
+                result["stopped"] = True
+                logger.warning("🛑 SYNC STOP: получен запрос срочной остановки, установка ордеров прервана.")
+                break
+
             coll = item.get("collection") if isinstance(item, dict) else item
 
             if not coll:
@@ -833,6 +838,7 @@ class OrdersManager:
         discount_6: float | None = None,
         discount_7: float | None = None,
         discount_8: float | None = None,
+        should_stop=None,
     ) -> dict:
         base_dir = os.path.dirname(os.path.abspath(__file__))
         full_path = os.path.join(base_dir, file_path) if not os.path.isabs(file_path) else file_path
@@ -845,7 +851,11 @@ class OrdersManager:
             "skipped": 0,
             "existing_kept": 0,
             "dry_run": dry_run,
+            "stopped": False,
         }
+
+        def _stop_requested() -> bool:
+            return bool(should_stop and should_stop())
 
         if not os.path.exists(full_path):
             logger.error(f"❌ Файл ордеров {full_path} не найден!")
@@ -975,6 +985,10 @@ class OrdersManager:
                 result["existing_kept"] += len(specs) - len(needed)
 
                 for price, discount in needed:
+                    if _stop_requested():
+                        result["stopped"] = True
+                        logger.warning(f"🛑 SYNC STOP: остановка перед созданием ордера {coll} -{discount:.0f}%.")
+                        break
                     ok = await self._send_create_order_request(
                         client=client,
                         collection=coll,
@@ -987,6 +1001,8 @@ class OrdersManager:
                     else:
                         result["failed"] += 1
                     await asyncio.sleep(2.0)
+                if result.get("stopped"):
+                    break
 
                 await asyncio.sleep(2.0)
 

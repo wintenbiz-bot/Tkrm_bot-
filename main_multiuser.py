@@ -317,6 +317,9 @@ class UserSession:
         self.orders_running = False
         self.orders_last_result = None
 
+        # Срочная остановка: прерывает текущую установку ордеров.
+        self.orders_stop_requested = False
+
         # Диагностика фонового обновления ордеров и последней ошибки MRKT.
         self.orders_refresh_last_ts = 0.0
         self.orders_refresh_next_ts = 0.0
@@ -1617,6 +1620,7 @@ BOT_COMMANDS = [
     BotCommand(command="sheet", description="📊 Привязать Google Таблицу"),
     BotCommand(command="sheet_status", description="🧾 Статус Таблицы"),
     BotCommand(command="start_orders", description="🚀 Поставить ордера"),
+    BotCommand(command="stop_orders", description="🛑 Срочно остановить установку ордеров"),
     BotCommand(command="cancel_orders", description="🗑 Снять все ордера"),
     BotCommand(command="cancel_order", description="🗑 Снять один ордер по ID"),
     BotCommand(command="cancel_collection", description="🗑 Снять ордера коллекции"),
@@ -1648,6 +1652,7 @@ HELP_TEXT = (
     "<code>/sheet URL</code> — привязать Apps Script\n\n"
     "<b>Ордера</b>\n"
     "<code>/start_orders</code> — поставить (с подтверждением)\n"
+    "<code>/stop_orders</code> — срочно остановить установку\n"
     "<code>/cancel_orders</code> — снять все (с подтверждением)\n"
     "<code>/cancel_order ID</code> — снять один ордер\n"
     "<code>/cancel_collection Название</code> — снять ордера коллекции\n"
@@ -6818,6 +6823,28 @@ async def cmd_start_orders_confirm(message: Message):
 
 
 # ============================================================
+# СРОЧНАЯ ОСТАНОВКА УСТАНОВКИ ОРДЕРОВ
+# ============================================================
+
+@dp.message(F.text.in_(["/stop_orders", "/stop", "🛑 Стоп ордера"]))
+async def cmd_stop_orders(message: Message):
+    session = get_current_session()
+    session.orders_stop_requested = True
+    if session.orders_running:
+        await message.answer(
+            "🛑 <b>Срочная остановка запрошена.</b>\n\n"
+            "Текущая установка ордеров будет прервана после текущего шага.\n"
+            "Уже выставленные ордера останутся — после остановки можно снять их через /cancel_orders.",
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        await message.answer(
+            "🛑 Флаг остановки установлен. Если запустится установка ордеров — она прервётся сразу.",
+            parse_mode=ParseMode.HTML,
+        )
+
+
+# ============================================================
 # 3. ОБРАБОТКА НАЖАТИЙ ИНЛАЙН-КНОПОК ПОДТВЕРЖДЕНИЯ
 # ============================================================
 @dp.callback_query(F.data == "cancel_start_orders")
@@ -6841,11 +6868,13 @@ async def process_start_orders(callback: CallbackQuery):
         return
 
     session.orders_running = True
+    session.orders_stop_requested = False
     await callback.answer()
     
     msg = await callback.message.edit_text(
         "🚀 <b>Запускаю массовую установку ордеров...</b>\n\n"
-        "Процесс может занять некоторое время.",
+        "Процесс может занять некоторое время.\n"
+        "Срочная остановка: /stop_orders",
         parse_mode=ParseMode.HTML,
     )
 
@@ -6863,15 +6892,19 @@ async def process_start_orders(callback: CallbackQuery):
                 discount_6=SETTINGS.get("order_discount_6", 20.0),
                 discount_7=SETTINGS.get("order_discount_7", 80.0),
                 discount_8=SETTINGS.get("order_discount_8", 95.0),
+                should_stop=lambda: session.orders_stop_requested,
             )
 
+        stopped = bool(result.get("stopped"))
+        title = "🛑 <b>Установка ордеров остановлена</b>" if stopped else "🚀 <b>Синхронизация завершена</b>"
         await msg.edit_text(
-            "🚀 <b>Синхронизация завершена</b>\n\n"
+            f"{title}\n\n"
             f"📋 Обработано коллекций: <b>{result['processed']}</b>\n"
             f"✅ Уже стояло нужных: <b>{result['existing_kept']}</b>\n"
             f"🆕 Создано новых: <b>{result['success']}</b>\n"
             f"⏭ Пропущено: <b>{result['skipped']}</b>\n"
-            f"❌ Ошибок: <b>{result['failed']}</b>",
+            f"❌ Ошибок: <b>{result['failed']}</b>"
+            + ("\n\nУже выставленные ордера можно снять: /cancel_orders" if stopped else ""),
             parse_mode=ParseMode.HTML,
         )
     except Exception as e:
@@ -6907,6 +6940,7 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
 
     token = set_current_session(session)
     session.orders_running = True
+    session.orders_stop_requested = False
     session.orders_last_result = {"ok": False, "error": "running"}
 
     try:
@@ -6924,9 +6958,11 @@ async def run_orders_sync_for_user(telegram_id: int, claimed: bool = False) -> d
                 discount_6=settings.get("order_discount_6", 20.0),
                 discount_7=settings.get("order_discount_7", 80.0),
                 discount_8=settings.get("order_discount_8", 95.0),
+                should_stop=lambda: session.orders_stop_requested,
             )
         session.orders_last_result = {
-            "ok": True,
+            "ok": not bool(result.get("stopped")),
+            "stopped": bool(result.get("stopped")),
             "finished_ts": time.time(),
             **result,
         }
@@ -6961,6 +6997,7 @@ def start_orders_sync_task(telegram_id: int) -> bool:
     # Помечаем сразу, чтобы второй запрос не запустил вторую задачу
     # до того, как корутина успеет стартовать.
     session.orders_running = True
+    session.orders_stop_requested = False
     task = asyncio.create_task(run_orders_sync_for_user(telegram_id, claimed=True))
     USER_ORDER_SYNC_TASKS[session.telegram_id] = task
 

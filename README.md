@@ -143,6 +143,7 @@ URL Apps Script привязывается отдельно каждому по�
 | `/profit` | P&L по месяцам |
 | `/sheet URL`, `/sheet_status` | Google Таблица |
 | `/start_orders` | Поставить ордера (с подтверждением) |
+| `/stop_orders` | Срочно прервать текущую установку ордеров (уже выставленные остаются) |
 | `/cancel_orders`, `/cancel_all_orders` | Снять все ордера (с подтверждением) |
 | `/cancel_order <id>` | Снять один ордер по ID из `/orders_status` |
 | `/cancel_collection <название>` | Снять живые ордера одной коллекции |
