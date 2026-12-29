@@ -67,6 +67,10 @@ class FourOrdersTest(unittest.TestCase):
                 discount_2=50,
                 discount_3=70,
                 discount_4=90,
+                discount_5=None,
+                discount_6=None,
+                discount_7=None,
+                discount_8=None,
             ))
 
         self.assertEqual([d for d, _ in created], [70.0, 90.0])
@@ -118,6 +122,10 @@ class FourOrdersTest(unittest.TestCase):
                 discount_2="",
                 discount_3=70,
                 discount_4=None,
+                discount_5=None,
+                discount_6=None,
+                discount_7=None,
+                discount_8=None,
             ))
             self.assertEqual(created, [70.0])
             self.assertEqual(result["success"], 1)
@@ -132,6 +140,10 @@ class FourOrdersTest(unittest.TestCase):
                 discount_2="",
                 discount_3=None,
                 discount_4=None,
+                discount_5=None,
+                discount_6=None,
+                discount_7=None,
+                discount_8=None,
             ))
 
         self.assertEqual(created, [])
